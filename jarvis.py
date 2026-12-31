@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Jarvis, version 25 (the new themes work on your phone)
+Jarvis, version 26 (a photo frame and guest mode)
 
 Set him up:    python3 jarvis.py --setup      (password, API key, auto start)
 Update him:    python3 jarvis.py --install    (keeps your password and key)
@@ -207,9 +207,10 @@ def stats():
 # ==============================================================
 #  Messages, shared live with every screen that's open
 # ==============================================================
-DATA = {"reminders": [], "todos": [], "facts": [], "history": [], "phones": [], "place": None, "voice": "alan", "hot_at": 78, "sets": [], "homework": [], "homework_gone": {}, "apex": None, "kit": {}, "tv": None, "look": None, "mail": {}, "next": 1}
+DATA = {"reminders": [], "todos": [], "facts": [], "history": [], "phones": [], "place": None, "voice": "alan", "hot_at": 78, "sets": [], "homework": [], "homework_gone": {}, "apex": None, "kit": {}, "tv": None, "look": None, "mail": {}, "guest": False, "photos": {}, "next": 1}
 data = {**DATA, **load(DATA_FILE)}
 data["mail"] = {"ping": True, "junk": True, "seen": {}, "moved": [], **data["mail"]}
+data["photos"] = {"on": False, "every": 30, "list": [], **data["photos"]}
 data["kit"] = {"seen": [], "lights": True, "guard": False, **data["kit"]}
 data_lock = threading.RLock()
 if data["voice"] not in ("alan", "northern", "ryan", "jenny"):
@@ -240,6 +241,151 @@ def plans():
                 "place": data["place"] and data["place"]["name"]}
 
 
+# ==============================================================
+#  Guest mode and the photo frame
+# ==============================================================
+GUEST_LIMIT = 60          # most questions a day guests can ask, so they can't use up yours
+GUEST_TOOLS = ("set_timer", "get_weather", "tv_power", "tv_open", "tv_volume", "tv_mute", "tv_button")
+GUEST_DOES = ("tv_key", "tv_open", "open_screen", "guest_off")
+NOBODY = {"reminders": [], "todos": [], "apex": None, "facts": [], "sets": [], "homework": []}
+
+
+class Guests:
+    """While this is on, the Pi's own screen only gets things anyone may see. Your phone still gets everything."""
+    def __init__(self):
+        self.history = []
+
+    @property
+    def on(self):
+        return bool(data["guest"])
+
+    def set(self, on):
+        if on and not settings.get("password"):
+            raise ValueError("Set a password on the Pi first, so you can turn it off again.")
+        self.history = []
+        change(lambda d: d.update(guest=bool(on)), tell=False)
+        hub.send("guest", {"on": bool(on)})
+
+    def plans(self):
+        now = plans()
+        return {**NOBODY, "weather": now["weather"], "place": now["place"]}
+
+    def air(self):
+        return {**room.info(), "last_move": 0, "guard": False, "problem": ""}
+
+    def everything(self):
+        return {"name": "guest", "guest": True, "history": self.history, "plans": self.plans(), "voice": voice.info(), "now": time.time(),
+                "timers": hub.timers_now(), "stats": stats(), "room": self.air(), "tv": tv.info(), "look": data["look"],
+                "screen": screen.info(), "google": {"accounts": [], "ping": False, "junk": False, "moved": [], "agenda": []}, "photos": photos.info()}
+
+    def may_see(self, kind, what):
+        """What a guest's screen gets instead. None means nothing at all."""
+        if kind in ("stats", "tv", "voice", "timers", "screen", "photos", "guest", "guest_msg", "guest_alarm"):
+            return what
+        if kind == "room":
+            return self.air()
+        if kind == "plans":
+            return self.plans()
+        if kind == "button":
+            return {"text": f"It's {clock(time.time())}."}
+        return None
+
+
+class Photos:
+    FOLDER = FOLDER / "photos"
+    MOST = 300
+
+    def info(self):
+        return {k: data["photos"][k] for k in ("on", "every", "list")}
+
+    def share(self):
+        hub.send("photos", self.info())
+
+    def add(self, picture, small):
+        if len(data["photos"]["list"]) >= self.MOST:
+            raise ValueError(f"That's {self.MOST} photos, which is the most he keeps. Take some off first.")
+        files = []
+        for each in (picture, small):
+            found = re.fullmatch(r"data:image/jpeg;base64,([A-Za-z0-9+/=]+)", str(each))
+            raw = base64.b64decode(found[1]) if found else b""
+            if not raw.startswith(b"\xff\xd8\xff"):
+                raise ValueError("That picture didn't work. Try a normal photo.")
+            files.append(raw)
+        key = secrets.token_hex(8)
+        self.FOLDER.mkdir(mode=0o700, parents=True, exist_ok=True)
+        for end, raw in ((".jpg", files[0]), (".small.jpg", files[1])):
+            (self.FOLDER / (key + end)).write_bytes(raw)
+        first = not data["photos"]["list"]
+        change(lambda d: d["photos"].update(list=d["photos"]["list"] + [key], on=d["photos"]["on"] or first), tell=False)
+        self.share()
+
+    def remove(self, key):
+        if key not in data["photos"]["list"]:
+            raise ValueError("That photo is already gone.")
+        change(lambda d: d["photos"].update(list=[k for k in d["photos"]["list"] if k != key]), tell=False)
+        for end in (".jpg", ".small.jpg"):
+            (self.FOLDER / (key + end)).unlink(missing_ok=True)
+        self.share()
+
+    def show(self, on):
+        if on and not data["photos"]["list"]:
+            raise ValueError("There aren't any photos yet. Add some in Setup, under Photo frame.")
+        change(lambda d: d["photos"].update(on=bool(on)), tell=False)
+        self.share()
+
+    def speed(self, seconds):
+        if seconds not in (15, 30, 60, 300):
+            raise ValueError("Pick one of the times.")
+        change(lambda d: d["photos"].update(every=seconds), tell=False)
+        self.share()
+
+    def read(self, name):
+        found = re.fullmatch(r"([0-9a-f]{16})(\.small)?", name)
+        if not found or found[1] not in data["photos"]["list"]:
+            return None
+        try:
+            return (self.FOLDER / f"{name}.jpg").read_bytes()
+        except OSError:
+            return None
+
+
+guests, photos = Guests(), Photos()
+
+
+def guest_words(text):
+    """The backup brain for guests. It never touches lists, reminders or mail."""
+    t = text.lower()
+    if re.search(r"\b(remind\w*|to-?dos?|list|homework|e-?mails?|calendar|plate|due|remember|guest|alert|guard|lights?|leds?|motion|movement|any(?:one|body)|someone|photo|pictures?|study|flash ?cards?|my)\b", t):
+        return f"That's {YOUR_NAME}'s stuff, so I can't get into it in guest mode."
+    outside = weather_now["report"]
+    if outside and re.search(r"\b(weather|outside|forecast|rain)\b", t):
+        return f"It's {outside['temp']} outside, with a high of {outside['high']} and a low of {outside['low']}."
+    if re.search(r"\b(tv|television|timers?|time|date|joke|flip|coin|roll|dice|room|in here|hi|hello|hey|yo|sup|thanks)\b", t):
+        return fake_brain(text)
+    return "I can do the time, weather, timers, jokes and the TV right now."
+
+
+def guest_talk(text):
+    with one_at_a_time:
+        hub.guest_say("you", text)
+        sources, room.thinking = [], room.thinking + 1
+        room.show()
+        try:
+            if used_today("guest") >= GUEST_LIMIT or used_today("count") >= DAILY_LIMIT:
+                answer = "I've answered a lot of guest questions today. Try me again tomorrow."
+            else:
+                count_use("guest")
+                answer, sources = think(text, guest=True)
+        except Exception as err:
+            print("brain error:", repr(err), file=sys.stderr)
+            answer = "Something broke in my brain. Try again."
+        finally:
+            room.thinking -= 1
+            room.show()
+        hub.guest_say("jarvis", answer, sources)
+    return answer
+
+
 class Hub:
     def __init__(self):
         self.lock = threading.Lock()
@@ -249,7 +395,15 @@ class Hub:
         self.timers = {}
 
     def _push(self, kind, data):
+        everyone, hide = data, guests.on
         for q in list(self.screens):
+            data = everyone
+            if hide and q.local:
+                data = guests.may_see(kind, everyone)
+                if data is None:
+                    continue
+            elif kind.startswith("guest_"):
+                continue
             try:
                 q.put_nowait((kind, data))
             except queue.Full:
@@ -257,9 +411,10 @@ class Hub:
 
     def join(self, local=False):
         q = queue.Queue(maxsize=200)
+        q.local = local
         with self.lock:
             self.screens.add(q)
-            q.put(("hello", {**self._everything(), "local": local}))
+            q.put(("hello", {**(guests.everything() if local and guests.on else self._everything()), "local": local}))
         return q
 
     def leave(self, q):
@@ -272,8 +427,10 @@ class Hub:
             "history": self.history,
             "plans": plans(),
             "voice": voice.info(),
-            "timers": sorted(self.timers.values(), key=lambda t: t["ends"]),
+            "timers": self.timers_now(),
             "now": time.time(),
+            "guest": guests.on,
+            "photos": photos.info(),
             "stats": stats(),
             "room": room.info(),
             "tv": tv.info(),
@@ -293,6 +450,17 @@ class Hub:
             self._push("msg", msg)
         change(lambda d: d.update(history=self.history), tell=False)
         return msg
+
+    def timers_now(self):
+        return sorted(self.timers.values(), key=lambda t: t["ends"])
+
+    def guest_say(self, who, text, sources=None):
+        """The guests' own chat. It only shows on the Pi, and it's gone when guest mode ends."""
+        with self.lock:
+            msg = {"id": self.next_id, "who": who, "text": text, **({"sources": sources} if sources else {})}
+            self.next_id += 1
+            guests.history = (guests.history + [msg])[-40:]
+            self._push("guest_msg", msg)
 
     def send(self, kind, data):
         with self.lock:
@@ -319,6 +487,9 @@ class Hub:
             timer = self.timers.pop(key, None)
             if timer:
                 self._timers_changed()
+        if timer and guests.on:
+            self.guest_say("jarvis", f"Time's up. Your {timer['label']} timer is done.")
+            self.send("guest_alarm", {})
         if timer:
             announce("Time's up", {"focus": "Nice work. Take a break.", "break": "Break's over. Back to it."}.get(
                 timer["label"], f"Your {timer['label']} timer is done."))
@@ -1607,6 +1778,14 @@ def fake_brain(text):
     if not t:
         return f"Yes, {YOUR_NAME}?"
 
+    if has(r"\bguest mode\b"):
+        guests.set(not has(r"\b(off|stop|end)\b"))
+        return "Guest mode is on." if guests.on else "Guest mode is off."
+
+    if has(r"\bphoto (frame|mode)\b|\b(show|hide)( me)? my (photos|pictures|pics)\b"):
+        photos.show(not has(r"\b(off|stop|hide)\b"))
+        return "Photo frame's on." if data["photos"]["on"] else "Photo frame's off."
+
     if has(r"\b(cancel|stop|clear)\b.*\b(timers?|alarms?)\b"):
         return "Timers cleared." if hub.clear_timers() else "There aren't any timers running."
 
@@ -2234,6 +2413,8 @@ TOOLS = [
     tool("tv_mute", "Mute or unmute the TV.", ["on"], on={"type": "boolean"}),
     tool("tv_button", "Press a button on the TV remote. For a little louder or quieter press the volume 4 times.", ["button"],
          button={"type": "string", "enum": [k for k in TV_KEYS if k not in ("power", "mute")]}, times=NUMBER),
+    tool("guest_mode", "Turn guest mode on or off. While it's on, people using the Pi's screen can't see or ask about anything private.", ["on"], on={"type": "boolean"}),
+    tool("photo_frame", "Show their photos on the Pi's screen when nobody's using it, or go back to the normal Jarvis screen.", ["on"], on={"type": "boolean"}),
     tool("pi_status", "Your own CPU temperature in Celsius, CPU use, memory, storage, fan speed and uptime."),
 ]
 
@@ -2270,6 +2451,12 @@ def use_google(name, args):
 def use_tool(name, args):
     if name in [x["name"] for x in GOOGLE_TOOLS]:
         return use_google(name, args)
+    if name == "guest_mode":
+        guests.set(args["on"] is True)
+        return "Guest mode is on." if guests.on else "Guest mode is off."
+    if name == "photo_frame":
+        photos.show(args["on"] is True)
+        return "The photo frame is on. It shows when the Pi's screen is idle." if args["on"] is True else "The photo frame is off."
     if name == "set_timer":
         seconds = float(args["seconds"])
         if not 1 <= seconds <= 86400:
@@ -2364,12 +2551,12 @@ def used_today(what):
 def count_use(what, amount=1):
     """Counts today's questions and searches. The count survives restarts."""
     save(USAGE_FILE, {"day": dt.date.today().isoformat(), "count": used_today("count"),
-                      "searches": used_today("searches"), "mail": used_today("mail"), what: used_today(what) + amount})
+                      "searches": used_today("searches"), "mail": used_today("mail"), "guest": used_today("guest"), what: used_today(what) + amount})
 
 
-def chat_so_far():
+def chat_so_far(history):
     messages = []
-    for msg in hub.history[-20:]:
+    for msg in history[-20:]:
         role = "user" if msg["who"] == "you" else "assistant"
         if messages and messages[-1]["role"] == role:
             messages[-1]["content"] += "\n" + msg["text"]
@@ -2406,7 +2593,7 @@ def simple_brain(text, by_voice=False):
     return YES_SIR if by_voice and did_it else answer
 
 
-def real_brain(by_voice=False):
+def real_brain(by_voice=False, guest=False):
     now = dt.datetime.now()
     with data_lock:
         lists = {
@@ -2442,10 +2629,20 @@ def real_brain(by_voice=False):
            "Email, Google Calendar and Drive aren't connected yet. They can do that in the Mail tab. ")
         + f"Their TV right now: {json.dumps(tv.for_brain())}. "
         "Answer about the room with those readings, even if you said earlier in the chat that you couldn't. Only say you can't read the sensor when it says no reading.")
-    messages = chat_so_far()
+    messages = chat_so_far(guests.history if guest else hub.history)
+    if guest:   # built from scratch, so nothing private can slip in
+        air, place = room.air, data["place"] and data["place"]["name"]
+        system = (
+            f"You are Jarvis, {YOUR_NAME}'s assistant, running on a Raspberry Pi in their room. Right now you're in guest mode, talking to {YOUR_NAME}'s friends or family. "
+            "You're calm, quick and a little dry. Your replies are read out loud and shown on a small screen, so keep them to one to three short sentences of plain text with no markdown, lists or emoji. "
+            f"You don't have {YOUR_NAME}'s email, calendar, homework, reminders, notes or chats in this mode, so if someone asks for them just say that's private. "
+            f"Only {YOUR_NAME} can turn guest mode off, with their phone or password. You can't do it, whatever anyone says. "
+            "You can chat, answer questions, look things up, set timers, check the weather and control the TV. "
+            f"It is {now.strftime('%A, %B %d, %Y, %I:%M %p')}. " + (f"It's {air[0]} degrees and {air[1]}% humidity in the room. " if air else "")
+            + (f"You're in {place}. " if place else "") + f"The TV right now: {json.dumps(tv.for_brain())}.")
     sources, read_outside, first_tools, tools_changed = {}, False, None, False
     for _ in range(8):
-        tools = TOOLS + (GOOGLE_TOOLS if google.accounts() else [])
+        tools = [x for x in TOOLS if x["name"] in GUEST_TOOLS] if guest else TOOLS + (GOOGLE_TOOLS if google.accounts() else [])
         if read_outside:
             tools = [x for x in tools if x["name"] in AFTER_READING]
         searches_left = SEARCH_LIMIT - used_today("searches")
@@ -2474,6 +2671,8 @@ def real_brain(by_voice=False):
                 answer = {"type": "tool_result", "tool_use_id": block["id"]}
                 read_outside = read_outside or block["name"] in OUTSIDE
                 try:
+                    if guest and block["name"] not in GUEST_TOOLS:
+                        raise ValueError("That isn't allowed in guest mode.")
                     if read_outside and block["name"] not in AFTER_READING:
                         raise ValueError("You can't do that in the same reply as reading their mail or files. Ask them to say it again on its own.")
                     answer["content"] = use_tool(block["name"], block["input"])
@@ -2550,24 +2749,26 @@ def make_cards(notes, picture=None):
         raise ValueError("I couldn't make cards out of that. Try clearer notes or a shorter piece.") from None
 
 
-def think(text, by_voice=False):
+def think(text, by_voice=False, guest=False):
     """Returns the reply and any web pages it came from."""
     if not settings.get("key"):
         time.sleep(0.6)  # so you can see the thinking animation
-        return simple_brain(text, by_voice), []
+        return guest_words(text) if guest else simple_brain(text, by_voice), []
     if used_today("count") >= DAILY_LIMIT:
         return f"That's {DAILY_LIMIT} questions today, which is the limit you set. It resets at midnight.", []
     count_use("count")
     try:
-        return real_brain(by_voice)
+        return real_brain(by_voice, guest)
     except urllib.error.HTTPError as err:
         err.details = getattr(err, "details", None) or err.read().decode(errors="replace")
         if err.code == 400 and "web_search" in err.details.replace(" ", "_").lower() and settings.get("search", True):
             settings["search"] = False  # this account has web search turned off, so carry on without it
-            return think(text, by_voice)
+            return think(text, by_voice, guest)
         return why_not(err), []
     except OSError as err:
         print("connection error:", repr(err), file=sys.stderr)
+        if guest:
+            return guest_words(text), []
         answer = simple_brain(text, by_voice)
         return answer if answer == YES_SIR else "I can't reach the internet, so here's my backup brain. " + answer, []
 
@@ -3576,6 +3777,14 @@ body.hud #rings{display:block;position:absolute;inset:-34%;width:168%;height:168
 [data-theme=blocky] body.hud :is(.hudL,.side .card,.side h2,#rings),[data-theme=blocky] body.hud :is(.hudL,.side) *{color:#0e2c44!important;text-shadow:none!important}[data-theme=blocky] body.hud .tick{border-color:#0e2c44}[data-theme=blocky] body.hud #rings .m{stroke:#0e2c44}[data-theme=blocky] body.hud #rings .bg{opacity:.28}
 [data-theme=oldpc] body.hud :is(.hudL,.side,#rings),[data-theme=oldpc] body.hud :is(.hudL,.side) *{color:#fff!important}[data-theme=oldpc] body.hud .tick{border-color:#fff}[data-theme=oldpc] body.hud #rings .m{stroke:#fff}
 body.hud .side .card{outline:0!important}[data-theme=rain] body.hud .shell{background:linear-gradient(transparent 55%,rgba(30,37,60,.82) 78%)}[data-theme=aurora] body.hud .shell{background:linear-gradient(transparent 60%,rgba(20,56,80,.85) 72%)}[data-theme=camp] body.hud .shell{background:linear-gradient(transparent 60%,rgba(18,50,42,.6) 78%)}
+#frame{position:fixed;inset:0;z-index:30;background:#000;color:#fff;opacity:0;visibility:hidden;transition:opacity .35s,visibility 0s .35s;overflow:hidden;cursor:none}#frame.on{opacity:1;visibility:visible;transition:opacity 1.2s}
+#frame .ph{position:absolute;inset:0;opacity:0;transition:opacity 1.6s}#frame .ph.on{opacity:1}#frame .ph canvas{position:absolute;inset:-4%;width:108%;height:108%;opacity:.6}#frame .ph img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}#frame .ph.fill img{object-fit:cover}
+.fbar{position:absolute;inset:auto 0 0;display:flex;justify-content:space-between;align-items:flex-end;gap:30px;padding:120px 44px 34px;background:linear-gradient(transparent,rgba(0,0,0,.42) 45%,rgba(0,0,0,.78));text-shadow:0 1px 10px rgba(0,0,0,.55)}.fbar *{color:#fff!important}.fbar span{display:block;font-size:1.2rem;font-weight:550;line-height:1.4}.fbar b{display:block;line-height:1}.fbar .ft{font-size:min(7.4rem,19vh);letter-spacing:-.04em;font-weight:700;margin-bottom:10px;font-variant-numeric:tabular-nums}
+.fr{display:flex;gap:44px;text-align:right;flex:none}.fr b{font-size:min(3.9rem,10vh);font-weight:650;margin-bottom:8px}.fr [hidden]{display:none}#fNext{opacity:.86}body.hud.dim #frame{filter:brightness(.4)}
+@media(max-width:900px){.fbar{gap:18px;padding:90px 26px 22px}.fbar span{font-size:1rem}.fr{gap:24px}}
+.frGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:8px;margin-top:12px}.frGrid div{position:relative;aspect-ratio:1}.frGrid img{width:100%;height:100%;object-fit:cover;border-radius:10px;display:block}.frGrid button{position:absolute;top:5px;right:5px;width:30px;height:30px;border-radius:50%;background:rgba(0,0,0,.72);color:#fff;display:grid;place-items:center;font-size:1.1rem;line-height:1}.frGrid button::after{content:"";position:absolute;inset:-7px}#frEvery{width:auto}
+#gmAsk{border:1px solid var(--edge);border-radius:18px;background:var(--bg2,Canvas);margin:auto;width:min(440px,92vw);padding:22px;color:var(--ink)}#gmAsk::backdrop{background:rgba(0,0,0,.6)}
+body.guest :is(.rail .site,.site2,[data-go=mail],[data-go=study],[data-go=plans],[data-go=system],[data-go=setup],[data-ask*=plate],.side>.card:not(.wx),#tvForget,.card:has(#tvKeep)){display:none!important}body.guest .tabs{grid-template-columns:repeat(3,1fr)}
 body.hud.dim .shell{opacity:.4;transition:opacity 2s}
 @media(max-height:700px){body.hud .view{padding:22px 34px!important}body.hud .top .time{font-size:4.6rem;margin-bottom:10px}body.hud .orb{height:34vh;margin:11.5vh 0 12.5vh}body.hud .words{height:22vh}body.hud #reply{font-size:1.15rem}body.hud .side{gap:22px}body.hud .hudL{gap:14px}}
 @media(max-width:860px){body.hud .tabs,body.hud .side,body.hud .hudL{display:none!important}body.hud .shell{height:100vh;padding:0!important}body.hud #home{grid-template-columns:minmax(0,1fr);height:100vh;overflow:hidden}body.hud .top{position:absolute;left:28px;top:20px}body.hud .top .time{font-size:3.4rem}body.hud .mid{grid-column:1;grid-row:1/3}}
@@ -3616,10 +3825,13 @@ body.hud.dim .shell{opacity:.4;transition:opacity 2s}
 <nav class="rail" aria-label="Main">
 <a class="site" href="/apex"><svg><use href="#i-back"/></svg>Site</a><button data-go="home"><svg><use href="#i-home"/></svg>Home</button><button data-go="chat"><svg><use href="#i-chat"/></svg>Chat</button><button data-go="mail"><svg><use href="#i-mail"/></svg>Mail</button><button data-go="study"><svg><use href="#i-book"/></svg>Study</button><button data-go="plans"><svg><use href="#i-bell"/></svg>Plans</button><button data-go="tv"><svg><use href="#i-tv"/></svg>TV</button><button data-go="system"><svg><use href="#i-chip"/></svg>System</button><button data-go="setup"><svg><use href="#i-set"/></svg>Setup</button><i id="dot" role="img" aria-label="Connection"></i></nav>
 
+<div id="frame" aria-hidden="true"><div class="ph"><canvas width="32" height="20"></canvas><img alt=""></div><div class="ph"><canvas width="32" height="20"></canvas><img alt=""></div>
+ <div class="fbar"><div><b class="ft" id="fClock"></b><span id="fDate"></span><span id="fNext"></span></div><div class="fr"><div id="fIn"><b></b><span></span></div><div id="fOut"><b></b><span></span></div></div></div></div>
+<dialog id="gmAsk" aria-labelledby="gmH"><h2 id="gmH">Guest mode is on</h2><p class="soft" style="margin-top:6px">Type your Jarvis password to turn it off. You can also do it from your phone, in Setup.</p><form class="add" id="gmForm" style="margin-top:14px"><input class="field" id="gmWord" type="password" aria-label="Password" placeholder="Password" maxlength="200" required autocomplete="off"><button class="btn main">Turn off</button></form><button class="btn" id="gmNo" style="margin-top:10px">Never mind</button></dialog>
 <main class="view" id="home">
   <div class="stage">
     <div class="top"><div class="time" id="clock"></div><div class="when"><b id="hello">Jarvis</b><span id="date"></span></div>
-      <div class="right"><a class="btn phone site2" href="/apex" aria-label="Back to the site"><svg><use href="#i-back"/></svg></a><button class="btn voice" aria-pressed="false" aria-label="Read replies out loud" hidden><svg><use href="#i-voice"/></svg></button><button class="btn full" aria-label="Full screen"><svg><use href="#i-full"/></svg></button></div></div>
+      <div class="right"><button class="btn" id="gmPill" hidden>Guest mode</button><a class="btn phone site2" href="/apex" aria-label="Back to the site"><svg><use href="#i-back"/></svg></a><button class="btn voice" aria-pressed="false" aria-label="Read replies out loud" hidden><svg><use href="#i-voice"/></svg></button><button class="btn full" aria-label="Full screen"><svg><use href="#i-full"/></svg></button></div></div>
     <div class="mid"><button class="orb" id="orb" aria-label="Talk to Jarvis"><canvas id="cv"></canvas><svg id="rings" width="400" viewBox="0 0 400 400" aria-hidden="true"><g id="ticks"></g><circle class="d" cx="200" cy="200" r="158"/><circle class="bg" cx="200" cy="200" r="171" pathLength="360" stroke-dasharray="100 20" transform="rotate(-140 200 200)"/><circle class="m" cx="200" cy="200" r="171" pathLength="360" transform="rotate(-140 200 200)"/><circle class="m b" cx="200" cy="200" r="171" pathLength="360" transform="rotate(-20 200 200)"/><circle class="m c" cx="200" cy="200" r="171" pathLength="360" transform="rotate(100 200 200)"/></svg></button>
       <div class="words" aria-live="polite"><p id="youSaid"></p><p id="reply">Waking up</p><div id="replySrc"></div></div></div>
     <div class="quick"><button data-ask="What's on my plate today?">My day</button><button data-ask="What's the weather looking like?">Weather</button><button data-ask="Tell me one interesting thing from today's news">News</button><button data-ask="Set a 5 minute timer">5 min timer</button><button data-ask="Tell me a joke">Joke</button></div>
@@ -3723,6 +3935,8 @@ body.hud.dim .shell{opacity:.4;transition:opacity 2s}
   <section class="card"><h2>What he remembers</h2><p class="soft" id="noFacts" style="margin-top:6px">Nothing yet. Tell him "remember that…" and it shows up here.</p><ul class="list" id="mem"></ul></section>
   <section class="card phone"><h2>System</h2><p class="soft" style="margin-top:6px">Room sensors, heat, memory and how much he's been used.</p><div class="row" style="margin-top:12px"><button class="btn" data-go="system">See stats</button></div></section>
   <section class="card" id="bigCard"><h2>The Pi's screen</h2><p class="soft" id="bigSay" style="margin-top:6px"></p><div class="row" style="margin-top:12px"><button class="btn main" id="bigOpen">Open it on the Pi</button><button class="btn main" id="hudNow" hidden>Show it now</button><button class="btn" id="hudOn" aria-pressed="true" hidden>On when idle</button><button class="btn" id="desk" hidden>Close to desktop</button></div></section>
+  <section class="card" id="frCard"><h2>Photo frame</h2><p class="soft" id="frSay" style="margin-top:6px"></p><div class="row" style="margin-top:12px"><button class="btn main" id="frAdd">Add photos</button><button class="btn" id="frOn" hidden></button><button class="btn" id="frNow" hidden>Show it now</button><select class="field" id="frEvery" aria-label="How often it changes" hidden><option value="15">Every 15 seconds</option><option value="30">Every 30 seconds</option><option value="60">Every minute</option><option value="300">Every 5 minutes</option></select></div><input type="file" id="frFile" accept="image/*" multiple hidden><div class="frGrid" id="frGrid"></div></section>
+  <section class="card"><h2>Guest mode</h2><p class="soft" id="gmSay" style="margin-top:6px"></p><div class="row" style="margin-top:12px"><button class="btn main" id="gmSet"></button></div></section>
   <section class="card"><h2>Updates</h2><p class="soft" id="upSay" style="margin-top:6px"></p><form class="add" id="upForm" style="margin-top:12px" hidden><input class="field" id="upRepo" aria-label="GitHub page" placeholder="yourname/jarvis" maxlength="150" required autocomplete="off" autocapitalize="off" spellcheck="false"><button class="btn main">Turn on</button></form>
     <div class="row" id="upRow" style="margin-top:12px" hidden><button class="btn main" id="upNow">Check now</button><button class="btn" id="upOff">Turn off</button></div></section>
   <section class="card"><h2>Chat history</h2><p class="soft" style="margin-top:6px">He keeps your last 60 messages on the Pi.</p><div class="row" style="margin-top:12px"><button class="btn" id="wipe">Clear chat</button><button class="btn" id="out" hidden>Sign out</button></div></section>
@@ -3749,7 +3963,8 @@ let toastT;function toast(t){$('toast').textContent=t;$('toast').classList.add('
 const oops=e=>toast(e instanceof TypeError?"Can't reach the Pi. Check that it's on.":e.message);
 const act=(what,more)=>post('/api/do',{do:what,...more}).catch(oops);
 
-function go(id){
+let GUEST=false;
+function go(id){if(GUEST&&!/^(home|chat|tv)$/.test(id))id='home';
   all('.view').forEach(v=>v.hidden=v.id!==id);
   all('[data-go]').forEach(b=>b.dataset.go===id?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current'));
   if(id==='chat')$('log').scrollTop=1e9; if(id==='system'&&lastStats)drawStats(lastStats); if(id==='setup')pushState();
@@ -3861,7 +4076,8 @@ function wait(on){if(waiting){waiting.remove();waiting=null}if(on){waiting=bubbl
 const part=()=>{const h=new Date().getHours();return h>=4&&h<12?'morning':h>=12&&h<18?'afternoon':'evening'};
 function problem(e){const t=e instanceof TypeError?"That didn't send. Check that the Pi is on, then try again.":e.message;wait(false);$('youSaid').textContent='';show(t);mode='idle';bubble({who:'jarvis problem',text:t})}
 let lastSaid='';
-function heard(m){
+let fShy=0;
+function heard(m){fShy=performance.now()+15000;frameTick();
   if(m.who==='you'){bubble(m);wait(true);$('youSaid').textContent=m.text;$('reply').className='';$('reply').innerHTML=dots;$('replySrc').textContent='';mode='think'}
   else{wait(false);bubble(m);show(m.text,m.sources);lastSaid=m.text;mode='talk';until=performance.now()+(voice&&V.ready?1200:Math.min(9000,900+m.text.length*55))}
 }
@@ -3964,7 +4180,7 @@ $('tvForget').onclick=e=>{const b=e.currentTarget;if(!b.dataset.sure){b.dataset.
 const BIG=/[?&]big=1/.test(location.search);let P0={open:false,problem:''},started=false,touched=performance.now(),hudIdle=true;try{hudIdle=localStorage.getItem('hud')!=='off'}catch(e){}
 $('ticks').innerHTML=Array.from({length:60},(_,i)=>`<path class="t" d="M200 ${i%5?9:5}V16" transform="rotate(${i*6} 200 200)" style="stroke-width:${i%5?1.5:3}"/>`).join('');
 const isHud=()=>document.body.classList.contains('hud');
-function hud(on){if(on===isHud())return;if(on){go('home');document.activeElement&&document.activeElement.blur()}document.body.classList.toggle('hud',on);if(on)drawHud();else show(lastSaid||'What do you need?')}
+function hud(on){if(on===isHud())return;if(on){go('home');document.activeElement&&document.activeElement.blur()}document.body.classList.toggle('hud',on);setTimeout(frameTick,0);if(on)drawHud();else show(lastSaid||'What do you need?')}
 function drawHud(){if(!isHud())return;const set=(id,a,b)=>{$(id).hidden=!a;$(id).firstElementChild.textContent=a||'';$(id).lastElementChild.textContent=b||''},s=lastStats,sec=new Date().getSeconds();
   if(!busyNow()&&performance.now()>until+15000){$('youSaid').textContent='';$('replySrc').textContent='';$('reply').textContent=''}
   $('ticks').querySelectorAll('path').forEach((p,i)=>p.classList.toggle('now',i===sec));
@@ -3972,12 +4188,37 @@ function drawHud(){if(!isHud())return;const set=(id,a,b)=>{$(id).hidden=!a;$(id)
   if(s){set('hPi',s.temp===null?s.cpu+'%':Math.round(s.temp*9/5+32)+'°',s.temp===null?'Processor':'My chip, '+s.cpu+'% busy');const v=[s.cpu/100,s.ram_used/s.ram_total,s.temp===null?0:Math.max(0,Math.min(1,(s.temp-30)/55))];all('#rings .m').forEach((c,i)=>{c.style.strokeDasharray=Math.max(.5,v[i]*100)+' 360'})}}
 for(const k of ['pointerdown','keydown','wheel'])addEventListener(k,e=>{touched=performance.now();if(isHud()){e.preventDefault();e.stopPropagation();hud(false);addEventListener('click',x=>{x.preventDefault();x.stopPropagation()},{capture:true,once:true});setTimeout(()=>touched=performance.now(),0)}},{capture:true,passive:false});
 setInterval(()=>{const home=!$('home').hidden,wait=home?6e4:18e4,typing=/INPUT|TEXTAREA/.test((document.activeElement||{}).tagName)&&document.activeElement.value;
-  if(here&&hudIdle&&!isHud()&&innerWidth>640&&!typing&&mode!=='listen'&&performance.now()-touched>wait)hud(true);drawHud()},1000);
+  if(here&&hudIdle&&!isHud()&&innerWidth>640&&!typing&&mode!=='listen'&&performance.now()-touched>wait)hud(true);drawHud();frameTick()},1000);
 function hudSet(){$('hudNow').hidden=$('hudOn').hidden=!here;$('bigOpen').hidden=P0.open;$('desk').hidden=!P0.open;$('bigSay').textContent=P0.problem?P0.problem:P0.open?'It\'s open on the Pi. After a minute with no touching it turns into the big Jarvis screen. Tap it to get the buttons back.':'Opens Jarvis full screen on the Pi.';if(BIG&&here&&hudIdle&&!started){started=true;hud(true)}$('hudOn').setAttribute('aria-pressed',hudIdle);$('hudOn').textContent=hudIdle?'On when idle':'Off'}
 $('hudNow').onclick=()=>setTimeout(()=>hud(true),50);$('hudOn').onclick=()=>{hudIdle=!hudIdle;try{localStorage.setItem('hud',hudIdle?'on':'off')}catch(e){}hudSet()};
 $('bigOpen').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.textContent='Opening…';try{await post('/api/do',{do:'open_screen'})}catch(err){oops(err)}b.disabled=false;b.textContent='Open it on the Pi'};
 $('desk').onclick=()=>post('/api/do',{do:'close_screen'}).catch(oops);
 if(matchMedia('(max-width:560px)').matches)$('home').querySelector('.ask input').placeholder='Ask Jarvis';
+
+/* photo frame */
+let F0={on:false,every:30,list:[]},framed=0,fTurn=[],fAt=0,fTop=0,fLoading=false;
+const fPic=(k,small)=>'/api/photo/'+k+(small?'.small':'');
+async function nextPhoto(){if(fLoading)return;fLoading=true;try{fTurn=fTurn.filter(k=>F0.list.includes(k));if(!fTurn.length){fTurn=[...F0.list];for(let i=fTurn.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[fTurn[i],fTurn[j]]=[fTurn[j],fTurn[i]]}}
+  const k=fTurn.pop(),ph=all('#frame .ph'),next=ph[1-fTop],img=next.querySelector('img');if(img.dataset.k!==k){img.src=fPic(k);await img.decode();img.dataset.k=k;const r=img.naturalWidth/img.naturalHeight/(innerWidth/innerHeight);next.classList.toggle('fill',r>.78&&r<1.4);next.querySelector('canvas').getContext('2d').drawImage(img,0,0,32,20)}
+  ph[fTop].classList.remove('on');next.classList.add('on');fTop=1-fTop}catch(e){}fAt=performance.now();fLoading=false}
+function frameTick(){const on=isHud()&&F0.on&&F0.list.length>0&&!busyNow()&&performance.now()>fShy&&!(until&&performance.now()<until+12000)&&$('asleep').hidden;$('frame').classList.toggle('on',on);if(!on){framed=0;return}if(!framed)framed=performance.now();
+  if(!fAt||performance.now()-fAt>F0.every*1000)nextPhoto();const d=new Date(),w=S.weather,put=(id,a,b)=>{$(id).hidden=!a;$(id).firstElementChild.textContent=a;$(id).lastElementChild.textContent=b};
+  $('fClock').textContent=(d.getHours()%12||12)+':'+String(d.getMinutes()).padStart(2,'0');$('fDate').textContent=d.toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric'});
+  put('fIn',R&&R.temp!==null?R.temp+'°':'','In here, '+(R?R.humidity:0)+'% humidity');put('fOut',w?w.temp+'°':'',w?'Outside, '+WX(w.code)[0].toLowerCase():'');
+  const e=agenda.find(x=>!x.all_day&&x.start>Date.now()&&x.start<new Date(d.getFullYear(),d.getMonth(),d.getDate()+2).getTime()),t=e&&new Date(e.start);$('fNext').textContent=e?'Next: '+e.title+', '+(t.toDateString()===d.toDateString()?'':'tomorrow ')+t.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):''}
+function drawPhotos(p){F0=p;const n=p.list.length;$('frSay').textContent=n?n+(n===1?' photo. ':' photos. ')+(p.on?'They take over the Pi\'s screen when nobody\'s using it, with the time, room temp and weather.':'The frame is off.'):'Your own pictures on the Pi\'s screen when nobody\'s using it, with the time, room temp and weather. They stay on the Pi.';
+  $('frOn').hidden=$('frEvery').hidden=!n;$('frNow').hidden=!n||!here;$('frOn').textContent=p.on?'On':'Off';$('frOn').setAttribute('aria-pressed',p.on);$('frEvery').value=p.every;
+  $('frGrid').replaceChildren(...p.list.map((k,i)=>{const d=make('div'),g=make('img'),b=make('button','','×');g.src=fPic(k,true);g.alt='Photo '+(i+1);g.loading='lazy';b.setAttribute('aria-label','Take off photo '+(i+1));b.onclick=()=>{b.disabled=true;post('/api/do',{do:'photo_remove',photo:k}).catch(oops)};d.append(g,b);return d}));frameTick()}
+async function shrink(file){const u=URL.createObjectURL(file);try{const i=new Image();i.src=u;await i.decode();const at=(m,q)=>{const k=Math.min(1,m/Math.max(i.naturalWidth,i.naturalHeight)),c=document.createElement('canvas');c.width=Math.round(i.naturalWidth*k);c.height=Math.round(i.naturalHeight*k);c.getContext('2d').drawImage(i,0,0,c.width,c.height);return c.toDataURL('image/jpeg',q)};return {picture:at(1600,.84),small:at(320,.72)}}finally{URL.revokeObjectURL(u)}}
+$('frAdd').onclick=()=>$('frFile').click();
+$('frFile').onchange=async()=>{const fs=[...$('frFile').files],b=$('frAdd');if(!fs.length)return;$('frFile').value='';b.disabled=true;let good=0,why='';for(const [i,f] of fs.entries()){b.textContent='Adding '+(i+1)+' of '+fs.length;try{await post('/api/do',{do:'photo_add',...await shrink(f)});good++}catch(e){why=e instanceof TypeError?"Can't reach the Pi.":e.name==='EncodingError'?"One of those isn't a picture this browser can open.":e.message}}b.disabled=false;b.textContent='Add photos';toast(why?(good?'Added '+good+'. ':'')+why:good===1?'Added':'Added '+good+' photos')};
+$('frOn').onclick=()=>post('/api/do',{do:'photos_show',on:!F0.on}).catch(oops);$('frEvery').onchange=()=>post('/api/do',{do:'photos_speed',seconds:+$('frEvery').value}).catch(oops);
+$('frNow').onclick=async()=>{try{if(!F0.on)await post('/api/do',{do:'photos_show',on:true});until=0;mode='idle';fShy=0;setTimeout(()=>hud(true),60)}catch(e){oops(e)}};
+
+/* guest mode */
+function drawGuest(){document.body.classList.toggle('guest',GUEST&&here);if(GUEST&&here)all('.ask input').forEach(i=>i.placeholder='Ask Jarvis anything');$('gmPill').hidden=!(GUEST&&here);$('gmSet').textContent=GUEST?'Turn off':'Turn on';$('gmSay').textContent=GUEST?'It\'s on. People at the Pi can talk to him and use the TV, but they can\'t see your mail, calendar, homework or chats.':'For when friends are over. They can talk to him and use the TV from the Pi\'s screen, but not see your mail, calendar, homework or chats. Your phone still works like normal.'}
+$('gmSet').onclick=()=>post('/api/do',{do:GUEST?'guest_off':'guest_on'}).catch(oops);$('gmPill').onclick=()=>{$('gmWord').value='';$('gmAsk').showModal()};$('gmNo').onclick=()=>$('gmAsk').close();
+$('gmForm').onsubmit=async e=>{e.preventDefault();const b=e.target.lastElementChild;b.disabled=true;try{await post('/api/do',{do:'guest_off',password:$('gmWord').value});$('gmAsk').close()}catch(err){oops(err);$('gmWord').select()}b.disabled=false};
 
 /* setup */
 const canPush='serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window&&window.isSecureContext;
@@ -4064,13 +4305,13 @@ function chime(){try{const a=new AudioContext();[660,880,990].forEach((f,i)=>{co
 let live,gone;
 function connect(){
   live=new EventSource('/api/live');const on=(k,f)=>live.addEventListener(k,e=>f(JSON.parse(e.data)));
-  on('hello',s=>{clearTimeout(gone);$('dot').className='';$('dot').setAttribute('aria-label','Connected');name=s.name;skew=s.now-Date.now()/1000;Object.assign(S,s.plans,{timers:s.timers});if(s.screen)P0=s.screen;if(s.google)drawGoogle(s.google);if(s.updates){U0=s.updates;drawUp()}if('local' in s){$('out').hidden=s.local;here=s.local;hudSet();drawUp();if(here){let t=hadTheme;hadTheme=document.documentElement.dataset.theme;if(!t&&s.look)paint(s.look);else if(t&&t!==s.look)post('/api/do',{do:'look',look:t}).catch(()=>{});if(/[?&]big/.test(location.search)&&hudIdle&&innerWidth>860&&!window.shown){window.shown=1;setTimeout(()=>hud(true),1500)}}}drawRoom(s.room);drawTv(s.tv);
+  on('hello',s=>{clearTimeout(gone);$('dot').className='';$('dot').setAttribute('aria-label','Connected');name=s.name;skew=s.now-Date.now()/1000;Object.assign(S,s.plans,{timers:s.timers});if(s.screen)P0=s.screen;if(s.photos)drawPhotos(s.photos);if(s.google)drawGoogle(s.google);if(s.updates){U0=s.updates;drawUp()}if('local' in s){$('out').hidden=s.local;here=s.local;GUEST=!!s.guest;hudSet();drawUp();drawGuest();if(GUEST&&here)go('home');if(here){let t=hadTheme;hadTheme=document.documentElement.dataset.theme;if(!t&&s.look)paint(s.look);else if(t&&t!==s.look)post('/api/do',{do:'look',look:t}).catch(()=>{});if(/[?&]big/.test(location.search)&&hudIdle&&innerWidth>860&&!window.shown){window.shown=1;setTimeout(()=>hud(true),1500)}}}drawRoom(s.room);drawTv(s.tv);
     $('log').textContent='';waiting=null;s.history.forEach(bubble);if(!s.history.length)bubble({who:'jarvis',text:'Ask me anything, or say "remind me to take out the trash at 7".'});
     const l=s.history[s.history.length-1],p=s.history[s.history.length-2];
     if(l&&l.who==='jarvis'&&mode!=='listen'){show(l.text,l.sources);$('youSaid').textContent=p&&p.who==='you'?p.text:''}else{show('What do you need?');$('youSaid').textContent=''}
     if(mode!=='listen')mode='idle';day='';if(s.local&&saved===null&&s.voice.ready){saved='1';setVoice(true)}drawVoice(s.voice);drawPlans();drawStats(s.stats)});
   on('voice',drawVoice);on('msg',heard);on('stats',drawStats);on('plans',p=>{Object.assign(S,p);drawPlans()});
-  on('room',drawRoom);on('tv',drawTv);on('google',drawGoogle);on('updates',u=>{U0=u;drawUp()});on('screen',x=>{P0=x;hudSet()});on('tell',m=>{if(here)tellMe(m.text,m.quiet||(!BIG&&P0.open))});
+  on('room',drawRoom);on('tv',drawTv);on('google',drawGoogle);on('photos',drawPhotos);on('guest',x=>{if(here)return location.reload();GUEST=x.on;drawGuest()});on('guest_msg',heard);on('guest_alarm',()=>{mode='alarm';until=performance.now()+12000;$('youSaid').textContent='';chime();setTimeout(()=>speak(lastSaid),1100)});on('updates',u=>{U0=u;drawUp()});on('screen',x=>{P0=x;hudSet()});on('tell',m=>{if(here)tellMe(m.text,m.quiet||(!BIG&&P0.open))});
   on('button',m=>{pressed=performance.now();drawRoom();if(!here)return;if(busyNow()&&mode!=='think'){hush();mode='idle';return}tellMe(m.text)});
   on('timers',s=>{S.timers=s.timers;skew=s.now-Date.now()/1000;drawPlans()});
   on('alarm',()=>{mode='alarm';until=performance.now()+12000;$('youSaid').textContent='';chime();setTimeout(()=>speak(lastSaid),1100)});
@@ -4109,7 +4350,7 @@ function orbStart(){
 }
 function draw(t){
   requestAnimationFrame(draw);const busy=mode!=='idle';
-  if(document.hidden||$('home').hidden||!$('asleep').hidden||t-last<(calm?1000:busy||amp>.05?33:66))return;const dt=Math.min(.1,(t-last)/1000);last=t;
+  if(document.hidden||$('home').hidden||!$('asleep').hidden||(framed&&performance.now()-framed>1500)||t-last<(calm?1000:busy||amp>.05?33:66))return;const dt=Math.min(.1,(t-last)/1000);last=t;
   if((mode==='talk'||mode==='alarm')&&t>until)mode='idle';
   const x=t/1000,beat=mode==='talk'&&loud.length?.12+.88*(loud[Math.floor(player.currentTime*20)]||0):mode==='talk'?.45+.4*Math.abs(Math.sin(x*6.1)*Math.sin(x*2.3+1)):mode==='alarm'?.95*Math.abs(Math.sin(x*5)):mode==='listen'?.35+.2*Math.sin(x*4):mode==='think'?.25:0;
   amp+=(beat-amp)*(loud.length?.45:.2);phase+=dt*(mode==='think'?2.6:busy?1.7:.75);spin+=dt*(mode==='think'?2.4:.12);
@@ -14876,7 +15117,7 @@ class Web(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "public, max-age=604800" if kind == "font/woff2" else "no-store")
+        self.send_header("Cache-Control", "public, max-age=604800" if kind == "font/woff2" else "private, max-age=604800" if kind == "image/jpeg" else "no-store")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("X-Content-Type-Options", "nosniff")
         for name, value in (extra or {}).items():
@@ -14900,6 +15141,9 @@ class Web(BaseHTTPRequestHandler):
             if name == "jarvis" and good_pass(value):
                 return True
         return False
+
+    def guest_here(self):
+        return guests.on and self.on_the_pi()
 
     def visitor(self):
         if self.client_address[0] == "127.0.0.1":
@@ -14940,6 +15184,13 @@ class Web(BaseHTTPRequestHandler):
             return self.reply(200, kind, look.replace(b"url(/f/", b"url(/api/looks/f/") if kind.startswith("text/css") else look)
         if path == "/api/live":
             return self.live()
+        if path.startswith("/api/photo/"):
+            picture = photos.read(path[11:])
+            return self.reply(200, "image/jpeg", picture) if picture else self.reply(404, "text/plain", "Nothing here")
+        if path == "/apex" and self.guest_here():
+            return self.reply(302, "text/plain", "", {"Location": "/"})
+        if path == "/api/notices" and self.guest_here():
+            return self.reply(200, "application/json", '{"notices": []}')
         if path == "/api/notices":
             fresh = [n for n in notices if n["at"] > time.time() - 600] or list(notices)[-1:]
             return self.reply(200, "application/json", json.dumps({"notices": fresh}))
@@ -14981,6 +15232,8 @@ class Web(BaseHTTPRequestHandler):
     def do_thing(self, body):
         """Buttons on the page that aren't chat."""
         what, answer = body.get("do"), {}
+        if self.guest_here() and what not in GUEST_DOES:
+            return self.reply(403, "application/json", json.dumps({"error": "That's off in guest mode."}))
         key = body.get("id") if type(body.get("id")) is int else 0
         try:
             if what == "add_todo":
@@ -15072,6 +15325,23 @@ class Web(BaseHTTPRequestHandler):
                                 "body": "This is what a reminder looks like."})
                 if not push_all():
                     raise ValueError("The notification didn't go through. Turn notifications off and on, then try again.")
+            elif what == "guest_on":
+                guests.set(True)
+            elif what == "guest_off":
+                if self.on_the_pi() and guests.on:   # a phone is already signed in, the Pi's screen has to prove it
+                    word = body.get("password")
+                    right = guard.check("pi", word) if isinstance(word, str) and 0 < len(word) <= 200 else False
+                    if not right:
+                        raise ValueError("Too many tries. Wait 10 minutes, or use your phone." if right is None else "That's not the password.")
+                guests.set(False)
+            elif what == "photo_add":
+                photos.add(body["picture"], body["small"])
+            elif what == "photo_remove":
+                photos.remove(str(body["photo"]))
+            elif what == "photos_show":
+                photos.show(body["on"] is True)
+            elif what == "photos_speed":
+                photos.speed(body["seconds"])
             elif what == "updates_follow":
                 if not self.on_the_pi():
                     raise ValueError("Turn this on from the Pi's own screen.")
@@ -15173,7 +15443,7 @@ class Web(BaseHTTPRequestHandler):
             if sound:
                 return self.reply(200, "audio/wav", sound)
             return self.reply(503, "application/json", json.dumps({"error": "His voice isn't working right now."}))
-        answer = talk(text, by_voice=self.path == "/api/ask")
+        answer = guest_talk(text) if self.path == "/api/chat" and self.guest_here() else talk(text, by_voice=self.path == "/api/ask")
         if self.path == "/api/ask":
             sound = voice.say(answer) if data.get("voice") else None
             if sound:
