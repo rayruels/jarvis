@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Jarvis, version 24 (a Mail tab, more dark themes, and he can update himself)
+Jarvis, version 25 (the new themes work on your phone)
 
 Set him up:    python3 jarvis.py --setup      (password, API key, auto start)
 Update him:    python3 jarvis.py --install    (keeps your password and key)
@@ -3588,7 +3588,7 @@ body.hud.dim .shell{opacity:.4;transition:opacity 2s}
 #mMsgs{display:grid;gap:12px}#mMsgs p{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:10px;line-height:1.55;user-select:text;-webkit-user-select:text}#mDraft{margin-top:12px}#mTop{margin-left:auto}#mLink{text-decoration:none}#mBody{width:100%;height:auto;min-height:210px;padding-top:12px;padding-bottom:12px;line-height:1.5;resize:vertical}
 @media(max-width:860px){.mcols{grid-template-columns:minmax(0,1fr)}}
 @keyframes turn{to{transform:rotate(360deg)}}
-</style><link rel="stylesheet" href="/themes.css"></head><body><script>/*COLOR*/</script><div class="fx" aria-hidden="true"><i style="--x:4;--s:0.8;--t:13;--w:2"></i><i style="--x:12;--s:1.1;--t:17;--w:9"></i><i style="--x:20;--s:0.6;--t:11;--w:5"></i><i style="--x:29;--s:0.9;--t:15;--w:12"></i><i style="--x:37;--s:1.2;--t:19;--w:3"></i><i style="--x:46;--s:0.7;--t:12;--w:7"></i><i style="--x:54;--s:1;--t:16;--w:14"></i><i style="--x:62;--s:0.6;--t:11;--w:1"></i><i style="--x:70;--s:1.1;--t:18;--w:8"></i><i style="--x:78;--s:0.8;--t:13;--w:11"></i><i style="--x:85;--s:1;--t:15;--w:4"></i><i style="--x:91;--s:0.7;--t:12;--w:9"></i><i style="--x:97;--s:0.9;--t:17;--w:15"></i><i style="--x:33;--s:0.7;--t:14;--w:6"></i><i style="--x:66;--s:0.8;--t:16;--w:13"></i></div>
+</style><link rel="stylesheet" href="/api/looks/themes.css"></head><body><script>/*COLOR*/</script><div class="fx" aria-hidden="true"><i style="--x:4;--s:0.8;--t:13;--w:2"></i><i style="--x:12;--s:1.1;--t:17;--w:9"></i><i style="--x:20;--s:0.6;--t:11;--w:5"></i><i style="--x:29;--s:0.9;--t:15;--w:12"></i><i style="--x:37;--s:1.2;--t:19;--w:3"></i><i style="--x:46;--s:0.7;--t:12;--w:7"></i><i style="--x:54;--s:1;--t:16;--w:14"></i><i style="--x:62;--s:0.6;--t:11;--w:1"></i><i style="--x:70;--s:1.1;--t:18;--w:8"></i><i style="--x:78;--s:0.8;--t:13;--w:11"></i><i style="--x:85;--s:1;--t:15;--w:4"></i><i style="--x:91;--s:0.7;--t:12;--w:9"></i><i style="--x:97;--s:0.9;--t:17;--w:15"></i><i style="--x:33;--s:0.7;--t:14;--w:6"></i><i style="--x:66;--s:0.8;--t:16;--w:13"></i></div>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
 <g id="i-back"><path d="M19 12H5m6-6-6 6 6 6"/></g>
 <g id="i-home"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3"/></g>
@@ -4052,7 +4052,7 @@ $('siriShow').onclick=()=>post('/api/do',{do:'phone_key'}).then(k=>{
   const again=make('button','btn','Make a new key');again.style.marginTop='10px';again.onclick=()=>post('/api/do',{do:'new_phone_key'}).then(()=>{toast('New key made. Update your shortcut.');show2()}).catch(oops);
   const show2=()=>post('/api/do',{do:'phone_key'}).then(k=>$('siri').replaceChildren(copyRow('address',(/^(localhost|127)/.test(location.hostname)?'https://ruel.win':location.origin)+'/api/ask'),copyRow('key','Bearer '+k.phone_key,true),make('p','soft','Keep the key private. Anyone who has it can talk to him.'),again));show2()}).catch(oops);
 const THEMES=[['notebook','Notebook'],['chalkboard','Chalkboard'],['sakura','Sakura'],['blackout','Blackout'],['graphite','Graphite'],['blueprint','Blueprint'],['rain','Rainy night'],['camp','Campfire'],['aurora','Northern lights'],['velvet','Velvet'],['blocky','Blocky'],['comic','Comic'],['oldpc','Old PC'],['terminal','Terminal'],['drive','Night drive'],['deepsea','Deep sea'],['newspaper','Newspaper'],['nebula','Nebula']];
-$('themes').innerHTML=THEMES.map(([v,n])=>`<button data-look="${v}"><img src="/t/${v}.webp" alt="" width="320" height="200" loading="lazy">${n}</button>`).join('');
+$('themes').innerHTML=THEMES.map(([v,n])=>`<button data-look="${v}"><img src="/api/looks/t/${v}.webp" alt="" width="320" height="200" loading="lazy">${n}</button>`).join('');
 function paint(c){if(here)post('/api/do',{do:'look',look:c}).catch(()=>{});const h=document.documentElement;h.dataset.theme=c;try{localStorage.setItem('theme',c)}catch(e){}all('[data-look]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.look===c));const m=document.querySelector('meta[name=theme-color]');if(m)m.content=getComputedStyle(h).getPropertyValue('--bg').trim();orbColors()}
 all('[data-look]').forEach(b=>b.onclick=()=>paint(b.dataset.look));
 $('wipe').onclick=()=>{if($('wipe').dataset.sure){act('clear_chat');$('wipe').textContent='Clear chat';delete $('wipe').dataset.sure}else{$('wipe').textContent='Tap again to clear it';$('wipe').dataset.sure=1}};
@@ -14934,6 +14934,10 @@ class Web(BaseHTTPRequestHandler):
                 return self.reply(401, "application/json", json.dumps({"error": "Sign in first."}))
             return self.reply(200, "text/html; charset=utf-8",
                               LOGIN_PAGE if settings.get("password") else NO_PASSWORD_PAGE)
+        if path.startswith("/api/looks/") and path[11:] in LOOKS.NameToInfo:
+            kind = {"css": "text/css; charset=utf-8", "woff2": "font/woff2", "webp": "image/webp"}[path.rsplit(".", 1)[1]]
+            look = LOOKS.read(path[11:])
+            return self.reply(200, kind, look.replace(b"url(/f/", b"url(/api/looks/f/") if kind.startswith("text/css") else look)
         if path == "/api/live":
             return self.live()
         if path == "/api/notices":
