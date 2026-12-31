@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Jarvis, version 27 (the photo frame stays bright)
+Jarvis, version 28 (photos fit the frame, with your day beside them)
 
 Set him up:    python3 jarvis.py --setup      (password, API key, auto start)
 Update him:    python3 jarvis.py --install    (keeps your password and key)
@@ -2161,16 +2161,16 @@ class Google:
         return [e for _, e in sorted(rows.values(), key=lambda r: r[0])][:80], wrong
 
     def refresh_calendar(self):
-        """What the home page and the big screen show: today and the next two weeks."""
+        """What the home page and the big screen show: today and the next five weeks."""
         if not self.accounts():
             return
         today = dt.date.today()
         try:
-            rows, _ = self.events(today, today + dt.timedelta(days=13))
+            rows, _ = self.events(today, today + dt.timedelta(days=34))
         except (ValueError, OSError, KeyError, TypeError) as err:
             print("calendar error:", err, file=sys.stderr)
             return   # keep showing the last one that worked
-        new = [{k: e[k] for k in ("title", "start", "end", "all_day", "where")} for e in rows][:40]
+        new = [{k: e[k] for k in ("title", "start", "end", "all_day", "where")} for e in rows][:80]
         if new != self.agenda:
             self.agenda = new
             self.share()
@@ -3778,11 +3778,16 @@ body.hud #rings{display:block;position:absolute;inset:-34%;width:168%;height:168
 [data-theme=blocky] body.hud :is(.hudL,.side .card,.side h2,#rings),[data-theme=blocky] body.hud :is(.hudL,.side) *{color:#0e2c44!important;text-shadow:none!important}[data-theme=blocky] body.hud .tick{border-color:#0e2c44}[data-theme=blocky] body.hud #rings .m{stroke:#0e2c44}[data-theme=blocky] body.hud #rings .bg{opacity:.28}
 [data-theme=oldpc] body.hud :is(.hudL,.side,#rings),[data-theme=oldpc] body.hud :is(.hudL,.side) *{color:#fff!important}[data-theme=oldpc] body.hud .tick{border-color:#fff}[data-theme=oldpc] body.hud #rings .m{stroke:#fff}
 body.hud .side .card{outline:0!important}[data-theme=rain] body.hud .shell{background:linear-gradient(transparent 55%,rgba(30,37,60,.82) 78%)}[data-theme=aurora] body.hud .shell{background:linear-gradient(transparent 60%,rgba(20,56,80,.85) 72%)}[data-theme=camp] body.hud .shell{background:linear-gradient(transparent 60%,rgba(18,50,42,.6) 78%)}
-#frame{position:fixed;inset:0;z-index:30;background:#000;color:#fff;opacity:0;visibility:hidden;transition:opacity .35s,visibility 0s .35s;overflow:hidden;cursor:none}#frame.on{opacity:1;visibility:visible;transition:opacity 1.2s}
-#frame .ph{position:absolute;inset:0;opacity:0;transition:opacity 1.6s}#frame .ph.on{opacity:1}#frame .ph canvas{position:absolute;inset:-4%;width:108%;height:108%;opacity:.8}#frame .ph img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}#frame .ph.fill img{object-fit:cover}
-.fbar{position:absolute;inset:auto 0 0;display:flex;justify-content:space-between;align-items:flex-end;gap:30px;padding:120px 44px 34px;background:radial-gradient(ellipse 40% 100% at 6% 100%,rgba(0,0,0,.62),rgba(0,0,0,.34) 50%,transparent),radial-gradient(ellipse 46% 88% at 94% 100%,rgba(0,0,0,.6),rgba(0,0,0,.34) 50%,transparent);text-shadow:0 1px 3px rgba(0,0,0,.6),0 2px 16px rgba(0,0,0,.6)}.fbar *{color:#fff!important}.fbar span{display:block;font-size:1.2rem;font-weight:550;line-height:1.4}.fbar b{display:block;line-height:1}.fbar .ft{font-size:min(7.4rem,19vh);letter-spacing:-.04em;font-weight:700;margin-bottom:10px;font-variant-numeric:tabular-nums}
-.fr{display:flex;gap:44px;text-align:right;flex:none}.fr b{font-size:min(3.9rem,10vh);font-weight:650;margin-bottom:8px}.fr [hidden]{display:none}#fNext{opacity:.86}
-@media(max-width:900px){.fbar{gap:18px;padding:90px 26px 22px}.fbar span{font-size:1rem}.fr{gap:24px}}
+#frame{--pw:60vw;position:fixed;inset:0;z-index:30;background:var(--bg);color:var(--ink);opacity:0;visibility:hidden;transition:opacity .35s,visibility 0s .35s;overflow:hidden;cursor:none}#frame.on{opacity:1;visibility:visible;transition:opacity 1.2s}
+:root[data-theme=blocky] #frame,:root[data-theme=oldpc] #frame{background:var(--card)}
+#frame .ph{position:absolute;inset:0 auto 0 0;opacity:0;transition:opacity 1.2s}#frame .ph.on{opacity:1}#frame .ph img{width:100%;height:100%;object-fit:cover;object-position:50% 35%;display:block}
+.fp{position:absolute;inset:0 0 0 var(--pw);display:flex;flex-direction:column;gap:20px;padding:30px 32px 26px;transition:opacity .4s;overflow:hidden}.fp.away{opacity:0}.fp.two{flex-direction:row;gap:36px}.fp.two>*{flex:1 1 0;min-width:0}
+.fp b{display:block;line-height:1}.fp span{display:block;line-height:1.35}.fp .ft{font-size:min(6.4rem,17vh);letter-spacing:-.04em;font-weight:700;font-variant-numeric:tabular-nums}.fp .fd{font-size:1.25rem;font-weight:600;margin-top:10px}
+.fw{display:flex;gap:26px;margin-top:20px}.fw>div{min-width:0}.fw [hidden],.fw>[hidden]{display:none}.fw b{font-size:2.3rem;font-weight:650;margin-bottom:6px}.fw span{font-size:.98rem;color:var(--soft)}
+.fc{display:grid;grid-template-columns:repeat(7,1fr);gap:2px;margin-top:22px;text-align:center;font-variant-numeric:tabular-nums}.fc i{font-style:normal;font-size:.86rem;color:var(--soft);padding-bottom:3px}.fc u{text-decoration:none;position:relative;font-size:1.02rem;font-weight:550;height:38px;padding-top:5px;border-radius:10px}.fc u.past{opacity:.38}.fc u.now{background:var(--a);color:var(--on)}.fc u.has::after{content:"";position:absolute;left:50%;bottom:5px;width:6px;height:6px;margin-left:-3px;border-radius:50%;background:var(--a)}.fc u.now.has::after{background:var(--on)}
+.f2{flex:1 1 0;min-height:0;overflow:hidden}.f2 h3{font-size:1.15rem;font-weight:700;margin:0 0 4px}.f2 ul{list-style:none;padding:0;margin:0 0 18px}.f2 li{display:grid;grid-template-columns:6.1em minmax(0,1fr);gap:10px;padding:6px 0;font-size:1.06rem;line-height:1.3;border-top:1px solid var(--edge)}.f2 li small{font-size:.92rem;color:var(--soft);padding-top:.1em}.f2 li div{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-weight:550}.f2 li.one{display:block;color:var(--soft)}.f2 li.late small{color:var(--ink);font-weight:700}
+@media(max-height:700px){.fp{gap:14px;padding:22px 24px 18px}.fp .ft{font-size:15vh}.fp .fd{margin-top:6px;font-size:1.1rem}.fw{margin-top:13px}.fw b{font-size:1.8rem;margin-bottom:3px}.fw span{font-size:.88rem}.fc{margin-top:13px}.fc u{height:33px;padding-top:3px;font-size:.95rem}.fc u.has::after{bottom:3px}.f2 li{padding:4px 0;font-size:.98rem}.f2 ul{margin-bottom:11px}}
+@media(max-width:900px){.fp{padding:16px 16px 12px}.fp.two{gap:20px}.fw{gap:16px}.fw b{font-size:1.4rem}.f2 li{grid-template-columns:5em minmax(0,1fr);font-size:.88rem}.f2 li small{font-size:.8rem}.fc u{height:27px;font-size:.84rem}.fc i{font-size:.75rem}}
 .frGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:8px;margin-top:12px}.frGrid div{position:relative;aspect-ratio:1}.frGrid img{width:100%;height:100%;object-fit:cover;border-radius:10px;display:block}.frGrid button{position:absolute;top:5px;right:5px;width:30px;height:30px;border-radius:50%;background:rgba(0,0,0,.72);color:#fff;display:grid;place-items:center;font-size:1.1rem;line-height:1}.frGrid button::after{content:"";position:absolute;inset:-7px}#frEvery{width:auto}
 #gmAsk{border:1px solid var(--edge);border-radius:18px;background:var(--bg2,Canvas);margin:auto;width:min(440px,92vw);padding:22px;color:var(--ink)}#gmAsk::backdrop{background:rgba(0,0,0,.6)}
 body.guest :is(.rail .site,.site2,[data-go=mail],[data-go=study],[data-go=plans],[data-go=system],[data-go=setup],[data-ask*=plate],.side>.card:not(.wx),#tvForget,.card:has(#tvKeep)){display:none!important}body.guest .tabs{grid-template-columns:repeat(3,1fr)}
@@ -3826,8 +3831,8 @@ body.hud.dim .shell{opacity:.4;transition:opacity 2s}
 <nav class="rail" aria-label="Main">
 <a class="site" href="/apex"><svg><use href="#i-back"/></svg>Site</a><button data-go="home"><svg><use href="#i-home"/></svg>Home</button><button data-go="chat"><svg><use href="#i-chat"/></svg>Chat</button><button data-go="mail"><svg><use href="#i-mail"/></svg>Mail</button><button data-go="study"><svg><use href="#i-book"/></svg>Study</button><button data-go="plans"><svg><use href="#i-bell"/></svg>Plans</button><button data-go="tv"><svg><use href="#i-tv"/></svg>TV</button><button data-go="system"><svg><use href="#i-chip"/></svg>System</button><button data-go="setup"><svg><use href="#i-set"/></svg>Setup</button><i id="dot" role="img" aria-label="Connection"></i></nav>
 
-<div id="frame" aria-hidden="true"><div class="ph"><canvas width="32" height="20"></canvas><img alt=""></div><div class="ph"><canvas width="32" height="20"></canvas><img alt=""></div>
- <div class="fbar"><div><b class="ft" id="fClock"></b><span id="fDate"></span><span id="fNext"></span></div><div class="fr"><div id="fIn"><b></b><span></span></div><div id="fOut"><b></b><span></span></div></div></div></div>
+<div id="frame" aria-hidden="true"><div class="ph"><img alt=""></div><div class="ph"><img alt=""></div>
+ <div class="fp"><div class="f1"><b class="ft" id="fClock"></b><span class="fd" id="fDate"></span><div class="fw"><div id="fIn"><b></b><span></span></div><div id="fOut"><b></b><span></span></div></div><div class="fc" id="fCal"></div></div><div class="f2" id="fLists"><h3>Today</h3><ul id="fToday"></ul><h3 id="fSoonH">Coming up</h3><ul id="fSoon"></ul></div></div></div>
 <dialog id="gmAsk" aria-labelledby="gmH"><h2 id="gmH">Guest mode is on</h2><p class="soft" style="margin-top:6px">Type your Jarvis password to turn it off. You can also do it from your phone, in Setup.</p><form class="add" id="gmForm" style="margin-top:14px"><input class="field" id="gmWord" type="password" aria-label="Password" placeholder="Password" maxlength="200" required autocomplete="off"><button class="btn main">Turn off</button></form><button class="btn" id="gmNo" style="margin-top:10px">Never mind</button></dialog>
 <main class="view" id="home">
   <div class="stage">
@@ -4200,13 +4205,32 @@ if(matchMedia('(max-width:560px)').matches)$('home').querySelector('.ask input')
 let F0={on:false,every:30,list:[]},framed=0,fTurn=[],fAt=0,fTop=0,fLoading=false;
 const fPic=(k,small)=>'/api/photo/'+k+(small?'.small':'');
 async function nextPhoto(){if(fLoading)return;fLoading=true;try{fTurn=fTurn.filter(k=>F0.list.includes(k));if(!fTurn.length){fTurn=[...F0.list];for(let i=fTurn.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[fTurn[i],fTurn[j]]=[fTurn[j],fTurn[i]]}}
-  const k=fTurn.pop(),ph=all('#frame .ph'),next=ph[1-fTop],img=next.querySelector('img');if(img.dataset.k!==k){img.src=fPic(k);await img.decode();img.dataset.k=k;const r=img.naturalWidth/img.naturalHeight/(innerWidth/innerHeight);next.classList.toggle('fill',r>.78&&r<1.4);next.querySelector('canvas').getContext('2d').drawImage(img,0,0,32,20)}
-  ph[fTop].classList.remove('on');next.classList.add('on');fTop=1-fTop}catch(e){}fAt=performance.now();fLoading=false}
-function frameTick(){const on=isHud()&&F0.on&&F0.list.length>0&&!busyNow()&&performance.now()>fShy&&!(until&&performance.now()<until+12000)&&$('asleep').hidden;$('frame').classList.toggle('on',on);if(!on){framed=0;return}if(!framed)framed=performance.now();
-  if(!fAt||performance.now()-fAt>F0.every*1000)nextPhoto();const d=new Date(),w=S.weather,put=(id,a,b)=>{$(id).hidden=!a;$(id).firstElementChild.textContent=a;$(id).lastElementChild.textContent=b};
+  const k=fTurn.pop(),ph=all('#frame .ph'),next=ph[1-fTop],img=next.querySelector('img');if(img.dataset.k!==k){img.src=fPic(k);await img.decode();img.dataset.k=k}
+  const W=innerWidth,w=Math.round(Math.max(W*.33,Math.min(W*.65,innerHeight*img.naturalWidth/img.naturalHeight))),p=document.querySelector('.fp');next.style.width=w+'px';
+  if(w!==fW&&fW){p.classList.add('away');await new Promise(r=>setTimeout(r,400))}
+  ph[fTop].classList.remove('on');next.classList.add('on');fTop=1-fTop;if(w!==fW){fW=w;$('frame').style.setProperty('--pw',w+'px');p.classList.toggle('two',W-w>W*.5);fKey='';fPanel();p.classList.remove('away')}}catch(e){}fAt=performance.now();fLoading=false}
+/* the day beside the photo: only redrawn when something changed */
+let fW=0,fKey='';addEventListener('resize',()=>{fAt=0});
+function fPanel(){const d=new Date(),w=S.weather,put=(id,a,b)=>{$(id).hidden=!a;$(id).firstElementChild.textContent=a;$(id).lastElementChild.textContent=b},day0=n=>new Date(d.getFullYear(),d.getMonth(),d.getDate()+n),at=x=>typeof x==='number'?new Date(x):new Date(x+'T00:00'),clock=t=>t.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}),mine=!(GUEST&&here);
   $('fClock').textContent=(d.getHours()%12||12)+':'+String(d.getMinutes()).padStart(2,'0');$('fDate').textContent=d.toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric'});
   put('fIn',R&&R.temp!==null?R.temp+'°':'','In here, '+(R?R.humidity:0)+'% humidity');put('fOut',w?w.temp+'°':'',w?'Outside, '+WX(w.code)[0].toLowerCase():'');
-  const e=agenda.find(x=>!x.all_day&&x.start>Date.now()&&x.start<new Date(d.getFullYear(),d.getMonth(),d.getDate()+2).getTime()),t=e&&new Date(e.start);$('fNext').textContent=e?'Next: '+e.title+', '+(t.toDateString()===d.toDateString()?'':'tomorrow ')+t.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):''}
+  const key=[d.toDateString(),d.getHours(),d.getMinutes(),fW,mine,JSON.stringify([agenda,S.reminders,S.homework,S.todos])].join();if(key===fKey)return;fKey=key;
+  const today=[],soon=[],busy=new Set(),t1=day0(1),mark=x=>busy.add(x.toDateString()),name=x=>x<day0(7)?(x<day0(2)?'Tomorrow':x.toLocaleDateString('en-US',{weekday:'long'})):x.toLocaleDateString('en-US',{month:'short',day:'numeric'});
+  if(mine){for(const e of agenda){const a=at(e.start),z=at(e.end);if(z<=d)continue;for(let x=a<day0(0)?day0(0):new Date(a.getFullYear(),a.getMonth(),a.getDate());x<z&&x<day0(36);x=new Date(x.getFullYear(),x.getMonth(),x.getDate()+1))mark(x);
+      a<t1?today.push([e.all_day?0:+a,e.all_day?'All day':a<=d?'Now':clock(a),e.title||'Busy']):soon.push([+a,name(a),(e.title||'Busy')+(e.all_day?'':', '+clock(a))])}
+    for(const r of S.reminders){if(r.homework)continue;const a=new Date(r.at*1000);mark(a);a<t1?today.push([+a,clock(a),cap(r.text)]):soon.push([+a,name(a),cap(r.text)+', '+clock(a)])}
+    for(const h of S.homework){if(h.done)continue;const a=at(h.due);if(a>=day0(0))mark(a);const n=h.title;a<t1?today.push([+t1,a<day0(0)?'Late':'Due today',n]):soon.push([+a,name(a),n+' due'])}
+    for(const x of S.todos)if(!x.done)today.push([+t1+1,'To do',cap(x.text)])}
+  today.sort((a,b)=>a[0]-b[0]);soon.sort((a,b)=>a[0]-b[0]);
+  const cal=$('fCal'),two=document.querySelector('.fp').classList.contains('two'),weeks=two||!mine?5:2,back=d.getDay();cal.replaceChildren(...[...'SMTWTFS'].map(x=>make('i','',x)),...Array.from({length:weeks*7},(_,i)=>{const x=day0(i-back),u=make('u',(i<back?'past':i===back?'now':'')+(busy.has(x.toDateString())?' has':''),String(x.getDate()));return u}));
+  $('fLists').hidden=!mine;if(!mine)return;
+  const row=r=>{const li=make('li',r[1]==='Late'?'late':'');li.append(make('small','',r[1]),make('div','',r[2]));return li},A=$('fToday'),B=$('fSoon'),box=$('fLists'),over=()=>box.scrollHeight>box.clientHeight+1;
+  A.replaceChildren(...(today.length?today.slice(0,14).map(row):[make('li','one','Nothing today.')]));B.replaceChildren(...soon.slice(0,18).map(row));$('fSoonH').hidden=B.hidden=!soon.length;
+  const trim=()=>{while(over()&&A.children.length>2)A.lastChild.remove();if(today.length>A.children.length){A.lastChild.remove();A.append(make('li','one','and '+(today.length-A.children.length)+' more'))}};
+  while(over()&&B.children.length>(soon.length>1?2:1))B.lastChild.remove();trim();
+  if(over()){$('fSoonH').hidden=B.hidden=true;A.replaceChildren(...today.slice(0,14).map(row));trim()}}
+function frameTick(){const on=isHud()&&F0.on&&F0.list.length>0&&!busyNow()&&performance.now()>fShy&&!(until&&performance.now()<until+12000)&&$('asleep').hidden;$('frame').classList.toggle('on',on);if(!on){framed=0;return}if(!framed)framed=performance.now();
+  if(!fAt||performance.now()-fAt>F0.every*1000)nextPhoto();fPanel()}
 function drawPhotos(p){F0=p;const n=p.list.length;$('frSay').textContent=n?n+(n===1?' photo. ':' photos. ')+(p.on?'They take over the Pi\'s screen when nobody\'s using it, with the time, room temp and weather.':'The frame is off.'):'Your own pictures on the Pi\'s screen when nobody\'s using it, with the time, room temp and weather. They stay on the Pi.';
   $('frOn').hidden=$('frEvery').hidden=!n;$('frNow').hidden=!n||!here;$('frOn').textContent=p.on?'On':'Off';$('frOn').setAttribute('aria-pressed',p.on);$('frEvery').value=p.every;
   $('frGrid').replaceChildren(...p.list.map((k,i)=>{const d=make('div'),g=make('img'),b=make('button','','×');g.src=fPic(k,true);g.alt='Photo '+(i+1);g.loading='lazy';b.setAttribute('aria-label','Take off photo '+(i+1));b.onclick=()=>{b.disabled=true;post('/api/do',{do:'photo_remove',photo:k}).catch(oops)};d.append(g,b);return d}));frameTick()}
@@ -4277,7 +4301,7 @@ function drawAgenda(){const on=S.google&&S.google.accounts.length>0;$('calCard')
   $('agenda').replaceChildren(...left.slice(0,5).map(e=>{const s=at(e.start),n=Math.round((new Date(s.getFullYear(),s.getMonth(),s.getDate())-day(0))/864e5),li=make('li'),b=make('div','',e.title||'Busy'),
     when=n<=0?'Today':n===1?'Tomorrow':n<7?s.toLocaleDateString([],{weekday:'long'}):s.toLocaleDateString([],{month:'short',day:'numeric'});
     b.append(make('small','',when+(e.all_day?', all day':s<now?', until '+at(e.end).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):', '+s.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}))+(e.where?', '+e.where.split(/[,\n]/)[0].slice(0,40):'')));li.append(b);return li}));
-  if(!left.length)$('agenda').append(make('li','soft','Nothing in the next two weeks.'))}
+  if(!left.length)$('agenda').append(make('li','soft','Nothing in the next few weeks.'))}
 setInterval(drawAgenda,30000);
 function drawGoogle(g){const was=gOn();S.google=g;agenda=g.agenda||[];drawAgenda();if(gOn()!==was){box=[];if(!$('mail').hidden)loadMail();else drawMail()}else if(!$('mail').hidden&&!mOpen)drawMail();const n=g.accounts.length;$('gSay').textContent=n?'He can read these, write drafts, use your calendar and find Drive files.':'Let him check your Gmail, use your calendar and find your Drive files.';$('gAdd').textContent=n?'Connect another account':'Connect a Google account';
   $('gList').replaceChildren(...g.accounts.map(a=>{const li=make('li'),d=make('div','',a.email),b=make('button','btn','Disconnect');if(a.problem)d.append(make('small','',a.problem));b.onclick=()=>{if(!b.dataset.sure){b.dataset.sure=1;b.textContent='Tap again';setTimeout(()=>{delete b.dataset.sure;b.textContent='Disconnect'},4000);return}post('/api/do',{do:'google_remove',id:a.id}).catch(oops)};li.append(d,b);return li}));
