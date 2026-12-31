@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Jarvis, version 29 (photos fill the whole screen, with your calendar over them)
+Jarvis, version 30 (the Pi turns itself off if it gets too hot)
 
 Set him up:    python3 jarvis.py --setup      (password, API key, auto start)
 Update him:    python3 jarvis.py --install    (keeps your password and key)
@@ -167,6 +167,69 @@ def set_heat_alert(limit):
     return limit
 
 
+OFF_AFTER, OFF_WARNING, OFF_GRACE = 6, 60, 300   # readings in a row, seconds of warning, seconds after starting
+cooling = {"hot": 0, "ends": 0, "quiet": time.monotonic() + OFF_GRACE, "allowed": None, "ask": 0}
+
+
+def ask_off_allowed():
+    """Whether this account may turn the Pi off, without actually doing it."""
+    try:
+        said = run("busctl", "call", "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "CanPowerOff")
+        cooling["allowed"] = '"yes"' in said.stdout or run("sudo", "-n", "true").returncode == 0
+    except OSError:
+        cooling["allowed"] = False
+
+
+def power_off():
+    print("Turning the Pi off because it's too hot", file=sys.stderr)
+    for cmd in (("systemctl", "poweroff", "-i", "--no-ask-password"), ("sudo", "-n", "systemctl", "poweroff", "-i")):
+        try:
+            if run(*cmd).returncode == 0:
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def check_off(temp):
+    """Turns the Pi off if it stays at the limit. A quick spike doesn't count, and there's a minute to stop it."""
+    limit, now = data["off_at"], time.monotonic()
+    if not limit or temp is None or now < cooling["quiet"]:
+        cooling.update(hot=0, ends=0)
+    elif cooling["ends"]:
+        if temp < limit - 2:
+            cooling.update(hot=0, ends=0)
+            hub.say("jarvis", f"I cooled off to {temp:.0f} °C, so I'm staying on.")
+        elif now >= cooling["ends"]:
+            cooling.update(hot=0, ends=0, quiet=now + 1800)
+            if not power_off():
+                cooling["allowed"] = False
+                announce("The Pi is too hot", f"I'm at {temp:.0f} °C and I'm not allowed to turn myself off. Unplug me for a bit.")
+    elif temp < limit:
+        cooling["hot"] = 0
+    else:
+        cooling["hot"] += 1
+        if cooling["hot"] >= OFF_AFTER:
+            cooling["ends"] = now + OFF_WARNING
+            announce("Too hot, shutting down", f"I'm at {temp:.0f} °C, so I'm turning off in a minute. Say stay on to stop me.")
+
+
+def stay_on():
+    cooling.update(hot=0, ends=0, quiet=time.monotonic() + 1800)
+    hub.send("stats", stats())
+
+
+def set_off_at(limit):
+    limit = float(limit)
+    if limit and not 60 <= limit <= 85:
+        raise ValueError("Pick something from 60 to 85 °C, or 0 for never.")
+    limit = round(limit)
+    cooling.update(hot=0, ends=0)
+    change(lambda d: d.update(off_at=limit), tell=False)
+    hub.send("stats", stats())
+    return limit
+
+
 def watch_pi():
     """Checks the Pi every 5 seconds and sends it to every open screen."""
     busy, total = cpu_times()
@@ -177,6 +240,10 @@ def watch_pi():
         cpu = 100 * (new_busy - busy) / max(1, new_total - total)
         busy, total = new_busy, new_total
         check_heat(temp)
+        if data["off_at"] and cooling["allowed"] is not True and time.monotonic() > cooling["ask"]:   # the desktop may still be starting
+            cooling["ask"] = time.monotonic() + 120
+            ask_off_allowed()
+        check_off(temp)
         recent.append([None if temp is None else round(temp), max(0, min(100, round(cpu))), round(memory()[0], 1)])
         hub.send("stats", stats())
 
@@ -194,6 +261,9 @@ def stats():
         "disk": f"{disk.used / 1e9:.0f} of {disk.total / 1e9:.0f} GB",
         "fan": fan_speed(),
         "hot_at": data["hot_at"],
+        "off_at": data["off_at"],
+        "off_in": max(0, round(cooling["ends"] - time.monotonic())) if cooling["ends"] else None,
+        "off_allowed": cooling["allowed"],
         "asked": used_today("count"),
         "searched": used_today("searches"),
         "search_limit": SEARCH_LIMIT,
@@ -207,7 +277,7 @@ def stats():
 # ==============================================================
 #  Messages, shared live with every screen that's open
 # ==============================================================
-DATA = {"reminders": [], "todos": [], "facts": [], "history": [], "phones": [], "place": None, "voice": "alan", "hot_at": 78, "sets": [], "homework": [], "homework_gone": {}, "apex": None, "kit": {}, "tv": None, "look": None, "mail": {}, "guest": False, "photos": {}, "next": 1}
+DATA = {"reminders": [], "todos": [], "facts": [], "history": [], "phones": [], "place": None, "voice": "alan", "hot_at": 78, "off_at": 70, "sets": [], "homework": [], "homework_gone": {}, "apex": None, "kit": {}, "tv": None, "look": None, "mail": {}, "guest": False, "photos": {}, "next": 1}
 data = {**DATA, **load(DATA_FILE)}
 data["mail"] = {"ping": True, "junk": True, "seen": {}, "moved": [], **data["mail"]}
 data["photos"] = {"on": False, "every": 30, "list": [], **data["photos"]}
@@ -1779,6 +1849,10 @@ def fake_brain(text):
     if not t:
         return f"Yes, {YOUR_NAME}?"
 
+    if has(r"\bstay (on|awake|up)\b|\b(don'?t|do not) (shut|turn) (down|off)\b"):
+        stay_on()
+        return "Staying on for the next 30 minutes."
+
     if has(r"\bguest mode\b"):
         guests.set(not has(r"\b(off|stop|end)\b"))
         return "Guest mode is on." if guests.on else "Guest mode is off."
@@ -2402,6 +2476,9 @@ TOOLS = [
     tool("add_homework", "Add homework, a test or a project with its due date. They get a reminder at 6 PM the day before.",
          ["title", "due"], title=TEXT, subject=TEXT, due={"type": "string", "description": "YYYY-MM-DD"}),
     tool("finish_homework", "Mark homework done by its id.", ["id"], id=NUMBER),
+    tool("set_heat_shutdown", "The Pi turns itself off when it stays at this temperature, after a one minute warning. From 60 to 85, or 0 for never. "
+         "Someone has to press its power button to turn it back on.", ["celsius"], celsius={"type": "number"}),
+    tool("stay_on", "Stop the Pi from turning itself off over heat for the next 30 minutes.", []),
     tool("set_heat_alert", "You watch your own temperature all the time and notify their phone when it stays too hot. "
          "This changes the limit, or turns the alert off with 0.", ["celsius"], celsius=NUMBER),
     tool("set_room_alert", "Turn the room alert on or off. While it's on, movement in their room sends a notification to their phone. "
@@ -2452,6 +2529,12 @@ def use_google(name, args):
 def use_tool(name, args):
     if name in [x["name"] for x in GOOGLE_TOOLS]:
         return use_google(name, args)
+    if name == "set_heat_shutdown":
+        limit = set_off_at(args["celsius"])
+        return f"The Pi will turn itself off if it stays at {limit} °C." if limit else "The Pi won't turn itself off over heat."
+    if name == "stay_on":
+        stay_on()
+        return "Staying on for the next 30 minutes, whatever the heat."
     if name == "guest_mode":
         guests.set(args["on"] is True)
         return "Guest mode is on." if guests.on else "Guest mode is off."
@@ -2605,7 +2688,7 @@ def real_brain(by_voice=False, guest=False):
             "homework": [{k: h[k] for k in ("id", "title", "subject", "due")} for h in data["homework"] if not h["done"]][:60],
             "apex_9_progress": data["apex"] and data["apex"]["summary"],
             "flashcard_sets": [about_set(s) for s in data["sets"]],
-            "heat_alert_celsius": data["hot_at"] or "off", "remembered": data["facts"], "city": data["place"] and data["place"]["name"]}
+            "heat_alert_celsius": data["hot_at"] or "off", "turns_off_at_celsius": data["off_at"] or "never", "remembered": data["facts"], "city": data["place"] and data["place"]["name"]}
     system = (
         f"You are Jarvis, {YOUR_NAME}'s personal assistant. You run on a Raspberry Pi 5 with a touchscreen. "
         "You're calm, quick and a little dry. Your replies are read out loud and shown on a small screen, "
@@ -3785,7 +3868,7 @@ body.hud .side .card{outline:0!important}[data-theme=rain] body.hud .shell{backg
 .fr{display:flex;gap:36px;text-align:right;flex:none}.fr b{font-size:min(3.2rem,9vh);font-weight:650;margin-bottom:6px}.fr [hidden]{display:none}
 @media(max-width:900px){.fbar{gap:18px;padding:70px 24px 20px}.fbar span,#fList li{font-size:.95rem}.fbar .fd{font-size:1.05rem}.fr{gap:20px}#fList li{max-width:42vw}}
 .frGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:8px;margin-top:12px}.frGrid div{position:relative;aspect-ratio:1}.frGrid img{width:100%;height:100%;object-fit:cover;border-radius:10px;display:block}.frGrid button{position:absolute;top:5px;right:5px;width:30px;height:30px;border-radius:50%;background:rgba(0,0,0,.72);color:#fff;display:grid;place-items:center;font-size:1.1rem;line-height:1}.frGrid button::after{content:"";position:absolute;inset:-7px}#frEvery{width:auto}
-#gmAsk{border:1px solid var(--edge);border-radius:18px;background:var(--bg2,Canvas);margin:auto;width:min(440px,92vw);padding:22px;color:var(--ink)}#gmAsk::backdrop{background:rgba(0,0,0,.6)}
+dialog.ask1{border:1px solid var(--edge);border-radius:18px;background:var(--bg2,Canvas);margin:auto;width:min(440px,92vw);padding:22px;color:var(--ink)}dialog.ask1::backdrop{background:rgba(0,0,0,.6)}
 body.guest :is(.rail .site,.site2,[data-go=mail],[data-go=study],[data-go=plans],[data-go=system],[data-go=setup],[data-ask*=plate],.side>.card:not(.wx),#tvForget,.card:has(#tvKeep)){display:none!important}body.guest .tabs{grid-template-columns:repeat(3,1fr)}
 body.hud.dim .shell{opacity:.4;transition:opacity 2s}
 @media(max-height:700px){body.hud .view{padding:22px 34px!important}body.hud .top .time{font-size:4.6rem;margin-bottom:10px}body.hud .orb{height:34vh;margin:11.5vh 0 12.5vh}body.hud .words{height:22vh}body.hud #reply{font-size:1.15rem}body.hud .side{gap:22px}body.hud .hudL{gap:14px}}
@@ -3829,7 +3912,8 @@ body.hud.dim .shell{opacity:.4;transition:opacity 2s}
 
 <div id="frame" aria-hidden="true"><div class="ph"><img alt=""><img alt="" hidden></div><div class="ph"><img alt=""><img alt="" hidden></div>
  <div class="fbar"><div class="fl"><b class="ft" id="fClock"></b><span class="fd" id="fDate"></span><ul id="fList"></ul></div><div class="fr"><div id="fIn"><b></b><span></span></div><div id="fOut"><b></b><span></span></div></div></div></div>
-<dialog id="gmAsk" aria-labelledby="gmH"><h2 id="gmH">Guest mode is on</h2><p class="soft" style="margin-top:6px">Type your Jarvis password to turn it off. You can also do it from your phone, in Setup.</p><form class="add" id="gmForm" style="margin-top:14px"><input class="field" id="gmWord" type="password" aria-label="Password" placeholder="Password" maxlength="200" required autocomplete="off"><button class="btn main">Turn off</button></form><button class="btn" id="gmNo" style="margin-top:10px">Never mind</button></dialog>
+<dialog id="hotAsk" class="ask1" aria-labelledby="hotH"><h2 id="hotH">Too hot, shutting down</h2><p class="soft" id="hotIn" style="margin-top:6px"></p><div class="row" style="margin-top:14px"><button class="btn main" id="hotStay">Stay on</button><button class="btn" id="hotOk">Let it turn off</button></div></dialog>
+<dialog id="gmAsk" class="ask1" aria-labelledby="gmH"><h2 id="gmH">Guest mode is on</h2><p class="soft" style="margin-top:6px">Type your Jarvis password to turn it off. You can also do it from your phone, in Setup.</p><form class="add" id="gmForm" style="margin-top:14px"><input class="field" id="gmWord" type="password" aria-label="Password" placeholder="Password" maxlength="200" required autocomplete="off"><button class="btn main">Turn off</button></form><button class="btn" id="gmNo" style="margin-top:10px">Never mind</button></dialog>
 <main class="view" id="home">
   <div class="stage">
     <div class="top"><div class="time" id="clock"></div><div class="when"><b id="hello">Jarvis</b><span id="date"></span></div>
@@ -3939,6 +4023,7 @@ body.hud.dim .shell{opacity:.4;transition:opacity 2s}
   <section class="card" id="bigCard"><h2>The Pi's screen</h2><p class="soft" id="bigSay" style="margin-top:6px"></p><div class="row" style="margin-top:12px"><button class="btn main" id="bigOpen">Open it on the Pi</button><button class="btn main" id="hudNow" hidden>Show it now</button><button class="btn" id="hudOn" aria-pressed="true" hidden>On when idle</button><button class="btn" id="desk" hidden>Close to desktop</button></div></section>
   <section class="card" id="frCard"><h2>Photo frame</h2><p class="soft" id="frSay" style="margin-top:6px"></p><div class="row" style="margin-top:12px"><button class="btn main" id="frAdd">Add photos</button><button class="btn" id="frOn" hidden></button><button class="btn" id="frNow" hidden>Show it now</button><select class="field" id="frEvery" aria-label="How often it changes" hidden><option value="15">Every 15 seconds</option><option value="30">Every 30 seconds</option><option value="60">Every minute</option><option value="300">Every 5 minutes</option></select></div><input type="file" id="frFile" accept="image/*" multiple hidden><div class="frGrid" id="frGrid"></div></section>
   <section class="card"><h2>Guest mode</h2><p class="soft" id="gmSay" style="margin-top:6px"></p><div class="row" style="margin-top:12px"><button class="btn main" id="gmSet"></button></div></section>
+  <section class="card" id="hotCard"><h2>Heat shutdown</h2><p class="soft" id="hotSay" style="margin-top:6px"></p><div class="row" style="margin-top:12px"><select class="field" id="hotAt" aria-label="Turn the Pi off at" style="width:auto"><option value="0">Never turn off</option><option value="65">Off at 65°C (149°F)</option><option value="70">Off at 70°C (158°F)</option><option value="75">Off at 75°C (167°F)</option><option value="80">Off at 80°C (176°F)</option></select></div></section>
   <section class="card"><h2>Updates</h2><p class="soft" id="upSay" style="margin-top:6px"></p><form class="add" id="upForm" style="margin-top:12px" hidden><input class="field" id="upRepo" aria-label="GitHub page" placeholder="yourname/jarvis" maxlength="150" required autocomplete="off" autocapitalize="off" spellcheck="false"><button class="btn main">Turn on</button></form>
     <div class="row" id="upRow" style="margin-top:12px" hidden><button class="btn main" id="upNow">Check now</button><button class="btn" id="upOff">Turn off</button></div></section>
   <section class="card"><h2>Chat history</h2><p class="soft" style="margin-top:6px">He keeps your last 60 messages on the Pi.</p><div class="row" style="margin-top:12px"><button class="btn" id="wipe">Clear chat</button><button class="btn" id="out" hidden>Sign out</button></div></section>
@@ -4133,11 +4218,11 @@ $('orb').onclick=()=>{const f=$('home').querySelector('.ask');canHear?listen(f):
 function chart(el,vals,low,high){vals=vals.filter(v=>v!==null);if(vals.length<2){el.textContent='';return}
   const a=Math.min(low,...vals),b=Math.max(high,...vals),d='M'+vals.map((v,i)=>(i/(vals.length-1)*100).toFixed(2)+' '+(100-(v-a)/(b-a)*100).toFixed(2)).join('L');
   el.innerHTML=`<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="area" d="${d}L100 100L0 100Z"/><path d="${d}"/></svg>`}
-function drawStats(s){lastStats=s;if($('system').hidden)return;
+function drawStats(s){drawHot(s);lastStats=s;if($('system').hidden)return;
   const T=s.history.map(h=>h[0]),C=s.history.map(h=>h[1]),M=s.history.map(h=>h[2]),span=(v,u)=>{v=v.filter(x=>x!==null);return v.length?`Low ${Math.min(...v)}${u}, high ${Math.max(...v)}${u}`:'No reading'};
   $('tBig').textContent=s.temp===null?'No reading':s.temp+'°C';$('cBig').textContent=s.cpu+'%';$('mBig').textContent=s.ram_used.toFixed(1)+' of '+s.ram_total.toFixed(1)+' GB';
   chart($('tChart'),T,30,80);chart($('cChart'),C,0,100);chart($('mChart'),M,0,s.ram_total);$('tRange').textContent=span(T,'°C');$('cRange').textContent=span(C,'%');$('mRange').textContent=span(M,' GB');
-  $('facts').replaceChildren(...[['On for',s.uptime],['Storage',s.disk],['Fan',s.fan===null?'Not detected':s.fan?s.fan.toLocaleString()+' rpm':'Resting'],['Heat alert',s.hot_at?'At '+s.hot_at+'°C':'Off'],['Brain',s.brain||'Practice'],['Questions today',s.brain?s.asked+' of '+s.limit:'No limit'],['Web searches today',s.searched+' of '+s.search_limit]].map(([k,v])=>{const d=make('div');d.append(make('dt','',k),make('dd','',v));return d}))}
+  $('facts').replaceChildren(...[['On for',s.uptime],['Storage',s.disk],['Fan',s.fan===null?'Not detected':s.fan?s.fan.toLocaleString()+' rpm':'Resting'],['Heat alert',s.hot_at?'At '+s.hot_at+'°C':'Off'],['Turns off',s.off_at?'At '+s.off_at+'°C':'Never'],['Brain',s.brain||'Practice'],['Questions today',s.brain?s.asked+' of '+s.limit:'No limit'],['Web searches today',s.searched+' of '+s.search_limit]].map(([k,v])=>{const d=make('div');d.append(make('dt','',k),make('dd','',v));return d}))}
 
 /* the module kit */
 let R=null,here=false,awake=0,pressed=0;
@@ -4188,7 +4273,7 @@ function drawHud(){if(!isHud())return;const set=(id,a,b)=>{$(id).hidden=!a;$(id)
   $('ticks').querySelectorAll('path').forEach((p,i)=>p.classList.toggle('now',i===sec));
   set('hRoom',R&&R.temp!==null?R.temp+'°':'','In here, '+(R?R.humidity:0)+'% humidity');set('hTv',T2&&T2.connected&&T2.on?(T2.app||'TV on'):'',T2&&T2.max?'TV volume '+Math.round(T2.volume/T2.max*100)+'%':'On the TV');
   if(s){set('hPi',s.temp===null?s.cpu+'%':Math.round(s.temp*9/5+32)+'°',s.temp===null?'Processor':'My chip, '+s.cpu+'% busy');const v=[s.cpu/100,s.ram_used/s.ram_total,s.temp===null?0:Math.max(0,Math.min(1,(s.temp-30)/55))];all('#rings .m').forEach((c,i)=>{c.style.strokeDasharray=Math.max(.5,v[i]*100)+' 360'})}}
-for(const k of ['pointerdown','keydown','wheel'])addEventListener(k,e=>{touched=performance.now();if($('asleep').hidden){awake=Math.max(awake,touched+6e5);if(R&&R.empty)nap()}if(isHud()){e.preventDefault();e.stopPropagation();hud(false);addEventListener('click',x=>{x.preventDefault();x.stopPropagation()},{capture:true,once:true});setTimeout(()=>touched=performance.now(),0)}},{capture:true,passive:false});
+for(const k of ['pointerdown','keydown','wheel'])addEventListener(k,e=>{touched=performance.now();if($('asleep').hidden){awake=Math.max(awake,touched+6e5);if(R&&R.empty)nap()}if(isHud()&&!(e.target.closest&&e.target.closest('dialog'))){e.preventDefault();e.stopPropagation();hud(false);addEventListener('click',x=>{x.preventDefault();x.stopPropagation()},{capture:true,once:true});setTimeout(()=>touched=performance.now(),0)}},{capture:true,passive:false});
 setInterval(()=>{const home=!$('home').hidden,wait=home?6e4:18e4,typing=/INPUT|TEXTAREA/.test((document.activeElement||{}).tagName)&&document.activeElement.value;
   if(here&&hudIdle&&!isHud()&&innerWidth>640&&!typing&&mode!=='listen'&&performance.now()-touched>wait)hud(true);drawHud();frameTick()},1000);
 function hudSet(){$('hudNow').hidden=$('hudOn').hidden=!here;$('bigOpen').hidden=P0.open;$('desk').hidden=!P0.open;$('bigSay').textContent=P0.problem?P0.problem:P0.open?'It\'s open on the Pi. After a minute with no touching it turns into the big Jarvis screen. Tap it to get the buttons back.':'Opens Jarvis full screen on the Pi.';if(BIG&&here&&hudIdle&&!started){started=true;hud(true)}$('hudOn').setAttribute('aria-pressed',hudIdle);$('hudOn').textContent=hudIdle?'On when idle':'Off'}
@@ -4196,6 +4281,14 @@ $('hudNow').onclick=()=>setTimeout(()=>hud(true),50);$('hudOn').onclick=()=>{hud
 $('bigOpen').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.textContent='Opening…';try{await post('/api/do',{do:'open_screen'})}catch(err){oops(err)}b.disabled=false;b.textContent='Open it on the Pi'};
 $('desk').onclick=()=>post('/api/do',{do:'close_screen'}).catch(oops);
 if(matchMedia('(max-width:560px)').matches)$('home').querySelector('.ask input').placeholder='Ask Jarvis';
+
+/* too hot */
+let hotNo=false;const FC=c=>c+'°C ('+Math.round(c*9/5+32)+'°F)';
+function drawHot(s){const a=s.off_at,el=$('hotAt');if(document.activeElement!==el){if(![...el.options].some(o=>+o.value===a))el.add(new Option('Off at '+FC(a),a));el.value=a}
+  $('hotSay').textContent=(s.temp===null?'':'The Pi is at '+FC(s.temp)+' right now. ')+(a?'If it stays at '+FC(a)+' for half a minute, he warns your phone, then turns the Pi off a minute later. Press the power button on the Pi to turn it back on.':'It stays on however hot it gets.')+(a&&s.off_allowed===false?' Heads up: this Pi isn\'t letting him turn it off yet.':'');
+  const d=$('hotAsk'),n=s.off_in;if(n===null||n===undefined||(GUEST&&here)){hotNo=false;if(d.open)d.close();return}$('hotIn').textContent='The Pi is at '+FC(s.temp)+'. It turns off in about '+n+' seconds.';if(!d.open&&!hotNo)d.showModal()}
+$('hotAt').onchange=()=>{const v=+$('hotAt').value;$('hotAt').blur();post('/api/do',{do:'off_at',celsius:v}).then(()=>toast(v?'Off at '+v+'°C':'It stays on')).catch(oops)};
+$('hotStay').onclick=()=>post('/api/do',{do:'stay_on'}).then(()=>{$('hotAsk').close();toast('Staying on for 30 minutes')}).catch(oops);$('hotOk').onclick=()=>{hotNo=true;$('hotAsk').close()};
 
 /* photo frame */
 let F0={on:false,every:30,list:[]},framed=0,fTurn=[],fAt=0,fTop=0,fLoading=false;
@@ -15332,6 +15425,10 @@ class Web(BaseHTTPRequestHandler):
                                 "body": "This is what a reminder looks like."})
                 if not push_all():
                     raise ValueError("The notification didn't go through. Turn notifications off and on, then try again.")
+            elif what == "off_at":
+                set_off_at(body["celsius"])
+            elif what == "stay_on":
+                stay_on()
             elif what == "guest_on":
                 guests.set(True)
             elif what == "guest_off":
