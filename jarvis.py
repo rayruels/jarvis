@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Jarvis, version 26 (a photo frame and guest mode)
+Jarvis, version 27 (the photo frame stays bright)
 
 Set him up:    python3 jarvis.py --setup      (password, API key, auto start)
 Update him:    python3 jarvis.py --install    (keeps your password and key)
@@ -1074,7 +1074,8 @@ class Room:
     def watch(self):
         while True:
             time.sleep(0.5)
-            empty = "motion" in data["kit"]["seen"] and not self.moving and time.time() - self.last_move > EMPTY_AFTER
+            # no movement at all since he started usually means the sensor is unplugged, not that you left
+            empty = self.last_move > self.started and not self.moving and time.time() - self.last_move > EMPTY_AFTER
             if empty != self.empty:
                 self.empty = empty
                 self.share()
@@ -3778,9 +3779,9 @@ body.hud #rings{display:block;position:absolute;inset:-34%;width:168%;height:168
 [data-theme=oldpc] body.hud :is(.hudL,.side,#rings),[data-theme=oldpc] body.hud :is(.hudL,.side) *{color:#fff!important}[data-theme=oldpc] body.hud .tick{border-color:#fff}[data-theme=oldpc] body.hud #rings .m{stroke:#fff}
 body.hud .side .card{outline:0!important}[data-theme=rain] body.hud .shell{background:linear-gradient(transparent 55%,rgba(30,37,60,.82) 78%)}[data-theme=aurora] body.hud .shell{background:linear-gradient(transparent 60%,rgba(20,56,80,.85) 72%)}[data-theme=camp] body.hud .shell{background:linear-gradient(transparent 60%,rgba(18,50,42,.6) 78%)}
 #frame{position:fixed;inset:0;z-index:30;background:#000;color:#fff;opacity:0;visibility:hidden;transition:opacity .35s,visibility 0s .35s;overflow:hidden;cursor:none}#frame.on{opacity:1;visibility:visible;transition:opacity 1.2s}
-#frame .ph{position:absolute;inset:0;opacity:0;transition:opacity 1.6s}#frame .ph.on{opacity:1}#frame .ph canvas{position:absolute;inset:-4%;width:108%;height:108%;opacity:.6}#frame .ph img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}#frame .ph.fill img{object-fit:cover}
-.fbar{position:absolute;inset:auto 0 0;display:flex;justify-content:space-between;align-items:flex-end;gap:30px;padding:120px 44px 34px;background:linear-gradient(transparent,rgba(0,0,0,.42) 45%,rgba(0,0,0,.78));text-shadow:0 1px 10px rgba(0,0,0,.55)}.fbar *{color:#fff!important}.fbar span{display:block;font-size:1.2rem;font-weight:550;line-height:1.4}.fbar b{display:block;line-height:1}.fbar .ft{font-size:min(7.4rem,19vh);letter-spacing:-.04em;font-weight:700;margin-bottom:10px;font-variant-numeric:tabular-nums}
-.fr{display:flex;gap:44px;text-align:right;flex:none}.fr b{font-size:min(3.9rem,10vh);font-weight:650;margin-bottom:8px}.fr [hidden]{display:none}#fNext{opacity:.86}body.hud.dim #frame{filter:brightness(.4)}
+#frame .ph{position:absolute;inset:0;opacity:0;transition:opacity 1.6s}#frame .ph.on{opacity:1}#frame .ph canvas{position:absolute;inset:-4%;width:108%;height:108%;opacity:.8}#frame .ph img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}#frame .ph.fill img{object-fit:cover}
+.fbar{position:absolute;inset:auto 0 0;display:flex;justify-content:space-between;align-items:flex-end;gap:30px;padding:120px 44px 34px;background:radial-gradient(ellipse 40% 100% at 6% 100%,rgba(0,0,0,.62),rgba(0,0,0,.34) 50%,transparent),radial-gradient(ellipse 46% 88% at 94% 100%,rgba(0,0,0,.6),rgba(0,0,0,.34) 50%,transparent);text-shadow:0 1px 3px rgba(0,0,0,.6),0 2px 16px rgba(0,0,0,.6)}.fbar *{color:#fff!important}.fbar span{display:block;font-size:1.2rem;font-weight:550;line-height:1.4}.fbar b{display:block;line-height:1}.fbar .ft{font-size:min(7.4rem,19vh);letter-spacing:-.04em;font-weight:700;margin-bottom:10px;font-variant-numeric:tabular-nums}
+.fr{display:flex;gap:44px;text-align:right;flex:none}.fr b{font-size:min(3.9rem,10vh);font-weight:650;margin-bottom:8px}.fr [hidden]{display:none}#fNext{opacity:.86}
 @media(max-width:900px){.fbar{gap:18px;padding:90px 26px 22px}.fbar span{font-size:1rem}.fr{gap:24px}}
 .frGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:8px;margin-top:12px}.frGrid div{position:relative;aspect-ratio:1}.frGrid img{width:100%;height:100%;object-fit:cover;border-radius:10px;display:block}.frGrid button{position:absolute;top:5px;right:5px;width:30px;height:30px;border-radius:50%;background:rgba(0,0,0,.72);color:#fff;display:grid;place-items:center;font-size:1.1rem;line-height:1}.frGrid button::after{content:"";position:absolute;inset:-7px}#frEvery{width:auto}
 #gmAsk{border:1px solid var(--edge);border-radius:18px;background:var(--bg2,Canvas);margin:auto;width:min(440px,92vw);padding:22px;color:var(--ink)}#gmAsk::backdrop{background:rgba(0,0,0,.6)}
@@ -4186,7 +4187,7 @@ function drawHud(){if(!isHud())return;const set=(id,a,b)=>{$(id).hidden=!a;$(id)
   $('ticks').querySelectorAll('path').forEach((p,i)=>p.classList.toggle('now',i===sec));
   set('hRoom',R&&R.temp!==null?R.temp+'°':'','In here, '+(R?R.humidity:0)+'% humidity');set('hTv',T2&&T2.connected&&T2.on?(T2.app||'TV on'):'',T2&&T2.max?'TV volume '+Math.round(T2.volume/T2.max*100)+'%':'On the TV');
   if(s){set('hPi',s.temp===null?s.cpu+'%':Math.round(s.temp*9/5+32)+'°',s.temp===null?'Processor':'My chip, '+s.cpu+'% busy');const v=[s.cpu/100,s.ram_used/s.ram_total,s.temp===null?0:Math.max(0,Math.min(1,(s.temp-30)/55))];all('#rings .m').forEach((c,i)=>{c.style.strokeDasharray=Math.max(.5,v[i]*100)+' 360'})}}
-for(const k of ['pointerdown','keydown','wheel'])addEventListener(k,e=>{touched=performance.now();if(isHud()){e.preventDefault();e.stopPropagation();hud(false);addEventListener('click',x=>{x.preventDefault();x.stopPropagation()},{capture:true,once:true});setTimeout(()=>touched=performance.now(),0)}},{capture:true,passive:false});
+for(const k of ['pointerdown','keydown','wheel'])addEventListener(k,e=>{touched=performance.now();if($('asleep').hidden){awake=Math.max(awake,touched+6e5);if(R&&R.empty)nap()}if(isHud()){e.preventDefault();e.stopPropagation();hud(false);addEventListener('click',x=>{x.preventDefault();x.stopPropagation()},{capture:true,once:true});setTimeout(()=>touched=performance.now(),0)}},{capture:true,passive:false});
 setInterval(()=>{const home=!$('home').hidden,wait=home?6e4:18e4,typing=/INPUT|TEXTAREA/.test((document.activeElement||{}).tagName)&&document.activeElement.value;
   if(here&&hudIdle&&!isHud()&&innerWidth>640&&!typing&&mode!=='listen'&&performance.now()-touched>wait)hud(true);drawHud();frameTick()},1000);
 function hudSet(){$('hudNow').hidden=$('hudOn').hidden=!here;$('bigOpen').hidden=P0.open;$('desk').hidden=!P0.open;$('bigSay').textContent=P0.problem?P0.problem:P0.open?'It\'s open on the Pi. After a minute with no touching it turns into the big Jarvis screen. Tap it to get the buttons back.':'Opens Jarvis full screen on the Pi.';if(BIG&&here&&hudIdle&&!started){started=true;hud(true)}$('hudOn').setAttribute('aria-pressed',hudIdle);$('hudOn').textContent=hudIdle?'On when idle':'Off'}
